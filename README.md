@@ -302,7 +302,7 @@ curl -H "Authorization: Bearer $ADMIN_TOKEN" -X POST http://localhost:3000/api/p
 | Who can use the MCP endpoint | Static bearer tokens of at least 32 characters, compared as SHA-256 digests in constant time. Client tokens can use `/mcp`; admin tokens can also use `/api`. The server refuses to start without tokens unless it is bound to loopback with `auth.mode: none`. |
 | Session hijacking | Sessions are bound to the token fingerprint that created them. Using another token, or an unknown id, gives `404`. |
 | Browser attacks / DNS rebinding | `Origin` allow-list, and no CORS. |
-| What the orchestrator can do in Kubernetes | A namespace-scoped Role with `resourceNames` limited to `submcp-<id>`. Deployments and Services: get/patch/delete. Secrets: patch/delete, never read. No `create` and no pods access. It can't read its own credentials Secret through the API. |
+| What the orchestrator can do in Kubernetes | A namespace-scoped Role with `resourceNames` limited to `submcp-<id>`. Deployments and Services: get/create/patch/delete. Secrets: create/patch/delete, never read. All are scoped by name, and there is no pods access. It can't read its own credentials Secret through the API. |
 | Sub-MCP pods | No ServiceAccount token, no privilege escalation, all capabilities dropped, seccomp `RuntimeDefault`, and only reachable from the orchestrator (NetworkPolicy). |
 | Orchestrator pod | Runs as UID 1000, read-only root filesystem, all capabilities dropped, seccomp, single replica with the `Recreate` strategy. |
 | Credentials | Supplied through Kubernetes Secrets as env vars and copied into each provider's own Secret. Never written to config files, `/api` responses, or logs; log fields with sensitive-looking names are redacted. |

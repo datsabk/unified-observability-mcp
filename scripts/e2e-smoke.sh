@@ -118,6 +118,7 @@ SA="system:serviceaccount:${NS}:${FULLNAME}"
 [ "$(kubectl auth can-i patch deployments/${FULLNAME} -n "$NS" --as "$SA")" = no ] || fail "orchestrator can patch arbitrary deployments"
 [ "$(kubectl auth can-i patch deployments/submcp-demo -n "$NS" --as "$SA")" = yes ] || fail "orchestrator cannot manage submcp-demo"
 [ "$(kubectl auth can-i create pods -n "$NS" --as "$SA")" = no ] || fail "orchestrator can create pods"
+[ "$(kubectl auth can-i create deployments -n "$NS" --as "$SA")" = no ] || fail "orchestrator can create arbitrary deployments"
 
 log "sub-MCP pods are hardened"
 kubectl -n "$NS" get deploy submcp-demo -o json | jq -e '.spec.template.spec.automountServiceAccountToken == false and .spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation == false' >/dev/null || fail "sub-MCP pod not hardened"

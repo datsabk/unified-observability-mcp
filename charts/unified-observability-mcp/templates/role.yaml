@@ -3,8 +3,8 @@
 {{- $secrets := list }}
 {{- range $names }}{{ $secrets = append $secrets (printf "%s-secret" .) }}{{ end }}
 # Least privilege: only the submcp-<id> objects of the configured k8s-pod providers, in this namespace.
-# Objects are written with server-side apply (PATCH), so "create" is not needed, and Secrets are
-# never read. Re-run "helm upgrade" after adding a k8s-pod provider so its names are allowed.
+# Objects are written with server-side apply (PATCH, which needs "create" for new objects; the
+# object name is in the URL, so resourceNames still applies). Secrets are never read. Re-run "helm upgrade" after adding a k8s-pod provider so its names are allowed.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -16,7 +16,7 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments"]
     resourceNames: {{ toJson $names }}
-    verbs: ["get", "patch", "delete"]
+    verbs: ["get", "create", "patch", "delete"]
   - apiGroups: ["apps"]
     resources: ["deployments/scale"]
     resourceNames: {{ toJson $names }}
@@ -24,11 +24,11 @@ rules:
   - apiGroups: [""]
     resources: ["services"]
     resourceNames: {{ toJson $names }}
-    verbs: ["get", "patch", "delete"]
+    verbs: ["get", "create", "patch", "delete"]
   - apiGroups: [""]
     resources: ["secrets"]
     resourceNames: {{ toJson $secrets }}
-    verbs: ["patch", "delete"]
+    verbs: ["create", "patch", "delete"]
 {{- else }} []
 {{- end }}
 ---
