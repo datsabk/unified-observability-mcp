@@ -50,7 +50,8 @@ export async function buildOrchestrator(opts: BuildOptions): Promise<Orchestrato
   const { config } = opts.loaded;
   const env = opts.env ?? process.env;
   const log = opts.log ?? createLogger();
-  const auth = config.auth.mode === "bearer" ? new TokenAuthenticator(opts.tokens ?? loadAuthTokens(env)) : null;
+  // Fail closed: authentication is only disabled when explicitly configured as "none".
+  const auth = config.auth.mode === "none" ? null : new TokenAuthenticator(opts.tokens ?? loadAuthTokens(env));
   if (!auth) log.warn("authentication disabled (auth.mode none) - loopback-only local development mode");
 
   const dataDir = path.resolve(config.dataDir);

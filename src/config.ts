@@ -82,8 +82,8 @@ const configSchema = z
         maxRequestBodyBytes: z.number().int().min(1024).default(1_048_576),
       })
       .strict()
-      .default({}),
-    auth: z.object({ mode: z.enum(["bearer", "none"]).default("bearer") }).strict().default({}),
+      .prefault({}),
+    auth: z.object({ mode: z.enum(["bearer", "none"]).default("bearer") }).strict().prefault({}),
     dataDir: z.string().min(1).default("./data"),
     kubernetes: z
       .object({
@@ -96,7 +96,7 @@ const configSchema = z
         warmOnEnable: z.boolean().default(false),
       })
       .strict()
-      .default({}),
+      .prefault({}),
     toolCallTimeoutSeconds: z.number().int().min(5).max(900).default(120),
     maxToolOutputChars: z.number().int().min(1000).default(100_000),
     /** Preferred providers per signal, most preferred first. */

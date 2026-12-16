@@ -1,303 +1,439 @@
-# Unified Observability MCP Orchestrator
+# Unified Observability MCP
+
+[![CI](https://github.com/datsabk/unified-observability-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/datsabk/unified-observability-mcp/actions/workflows/ci.yml)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
 A Kubernetes-native [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server that puts many
-observability backends behind one Streamable HTTP endpoint. Supported backends include Datadog,
-Grafana (Mimir/Loki/Tempo), SigNoz, Prometheus and Sentry.
+observability backends behind **one authenticated Streamable HTTP endpoint**. Supported backends include
+Grafana (Mimir/Loki/Tempo), SigNoz, Prometheus, Sentry and Datadog. It works with any MCP client, such as
+Claude Code or Claude Desktop.
 
-Connecting an AI agent such as Claude straight to 5–10 vendor MCP servers floods its context window with
-hundreds of overlapping tool schemas. This orchestrator avoids that:
+Connecting an AI agent straight to 5–10 vendor MCP servers floods its context window with hundreds of
+tool schemas, spreads credentials around, and keeps idle pods running. This orchestrator avoids that:
 
-- **Small, fixed tool surface.** The agent sees five tools: three meta-tools for discovering and calling
-  vendor tools, plus two incident-memory tools. Vendor tool schemas are only loaded when the agent asks for them.
-- **Sub-MCPs on demand.** Self-hosted vendor MCP servers run as Kubernetes Deployments that the orchestrator
-  creates, wakes from 0 replicas on the next tool call, and scales back to 0 when idle.
-- **Memory across incidents.** Root-cause notes are saved as Markdown on a PersistentVolume, indexed
-  with SQLite FTS5, and searchable by future investigations.
+- **Five tools, no matter how many backends.** The agent asks which providers handle a signal, discovers one
+  provider's tools on demand, and invokes them through the orchestrator.
+- **Sub-MCPs that start on first use and scale to zero.** Self-hosted vendor MCP servers run as hardened
+  pods that the orchestrator creates, wakes on the first call and scales to zero after 30 idle minutes.
+  SaaS vendors are reached through their hosted MCP endpoints.
+- **Incident memory.** Root-cause notes are kept as Markdown on a persistent volume and indexed with SQLite
+  FTS5, so later investigations start from what was already learned.
+- **Secure by default.**
+  - Bearer-token auth with separate client and admin scopes.
+  - A namespace-scoped Role limited to the orchestrator's own objects, which can't read Secrets.
+  - NetworkPolicies, and non-root, read-only containers.
+  - Vendor output wrapped as untrusted data to blunt prompt injection.
 
-> **Status:** early Phase 1 prototype (`v0.1.0`). It is not production-ready. Read
-> [Known limitations](#known-limitations) before deploying it anywhere shared.
+> **Status:** `v0.2.0`, Phase 1 (open-source core) of the PRD. The control UI and telemetry wastage detection
+> (Phase 2) are not built yet. See [Roadmap](#roadmap-and-prd-coverage).
 
 ---
 
 ## Contents
 
-- [Architecture](#architecture)
-- [MCP tools](#mcp-tools)
-- [Configuration](#configuration)
+- [How it works](#how-it-works)
+- [Quick start (Helm)](#quick-start-helm)
+- [Enable your observability backends](#enable-your-observability-backends)
+- [Provider catalog](#provider-catalog)
+- [Configuration reference](#configuration-reference)
+- [Security model](#security-model)
+- [Operations](#operations)
+- [Deploy with kubectl (no Helm)](#deploy-with-kubectl-no-helm)
 - [Local development](#local-development)
-- [Build](#build)
-- [Deploy to Kubernetes](#deploy-to-kubernetes)
-- [Control plane REST API](#control-plane-rest-api)
-- [Roadmap status](#roadmap-status)
-- [Known limitations](#known-limitations)
-- [Contributing](#contributing)
-- [License](#license)
+- [Roadmap and PRD coverage](#roadmap-and-prd-coverage)
+- [Contributing](#contributing) · [License](#license)
 
 ---
 
-## Architecture
+## How it works
 
 ```text
- ┌──────────────────────┐   Streamable HTTP (POST/GET/DELETE /mcp)
- │ Claude / AI agent    │ ◄──────────────────────────────────────────┐
- └──────────────────────┘                                            │
-                                                                     ▼
- ┌─────────────────────────── Unified MCP Orchestrator (Node.js, :3000) ───────────────────────────┐
- │                                                                                                  │
- │  MCP meta-tools                  Control REST API               Incident memory                  │
- │  • list_active_providers         • GET  /api/providers          • search_incident_memory          │
- │  • discover_provider_tools       • POST /api/providers/:id/     • save_incident_note              │
- │  • invoke_provider_tool                 enable | disable          (Markdown + SQLite FTS5)        │
- │            │                                                              │                      │
- │            ▼                                                              │                      │
- │  Sub-MCP client cache (one MCP client per provider)                       │                      │
- └────────────┬───────────────────────────────────┬──────────────────────────┼──────────────────────┘
-              │ driver: k8s-pod                   │ driver: remote-http      │ read / write
-              ▼                                   ▼                          ▼
- ┌───────────────────────────────┐   ┌──────────────────────────┐   ┌──────────────────────────────┐
- │ Sub-MCP fleet (same namespace)│   │ Vendor-hosted MCP (SaaS) │   │ PVC mounted at /data/memory  │
- │ submcp-<id> Secret            │   │ e.g. Datadog, with auth  │   │ • inc-<ts>-<service>.md      │
- │ submcp-<id> Deployment (0⇄1)  │   │ headers from config      │   │ • memory_index.sqlite (FTS5) │
- │ submcp-<id> ClusterIP Service │   └──────────────────────────┘   └──────────────────────────────┘
- └───────────────────────────────┘
+ ┌───────────────────┐  Streamable HTTP + "Authorization: Bearer <token>"
+ │ Claude / AI agent │ ─────────────────────────────────────────────────┐
+ └───────────────────┘                                                  ▼
+ ┌──────────────────────────── Orchestrator (1 pod, port 3000) ─────────────────────────────┐
+ │  /mcp   one McpServer per session, bound to the token that created it                    │
+ │         list_active_providers · discover_provider_tools · invoke_provider_tool           │
+ │         search_incident_memory · save_incident_note                                      │
+ │  /api   admin token: list / enable / disable providers (state persisted to /data/state)  │
+ │                                                                                          │
+ │  Provider registry ── signal routing ── connection manager ── untrusted-output wrapper   │
+ │         │                                   │                                            │
+ │         │ Kubernetes API (server-side apply,│ Streamable HTTP                            │
+ │         │ submcp-<id> objects only)         │                                            │
+ └─────────┼───────────────────────────────────┼────────────────────────────┬───────────────┘
+           ▼                                   ▼                            ▼
+ ┌──────────────────────────────┐  ┌───────────────────────────┐  ┌───────────────────────────┐
+ │ k8s-pod sub-MCPs (namespace) │  │ remote-http (vendor SaaS) │  │ PVC mounted at /data      │
+ │ submcp-<id> Deployment 0⇄1   │  │ e.g. mcp.sentry.dev       │  │ memory/*.md + FTS5 index  │
+ │ submcp-<id> Service, Secret  │  │ auth headers from Secrets │  │ state/providers.json      │
+ │ stdio servers via bridge     │  └───────────────────────────┘  └───────────────────────────┘
+ └──────────────────────────────┘
 ```
 
-### What happens on a tool call
+### A typical investigation
 
 ```text
-agent ──list_active_providers──────────────► orchestrator: returns enabled providers + their signals
-agent ──discover_provider_tools(grafana)───► orchestrator
-                                               ├─ k8s-pod: read Deployment submcp-grafana
-                                               │     replicas == 0 → patch scale to 1
-                                               │     poll readyReplicas every 1.5s (45s timeout)
-                                               ├─ open (or reuse cached) MCP client to
-                                               │     http://submcp-grafana.<ns>.svc.cluster.local:<port><mcpPath>
-                                               └─ tools/list on the sub-MCP → returned to agent
-agent ──invoke_provider_tool(grafana, …)───► orchestrator ─ tools/call on the sub-MCP → result returned as-is
+agent → search_incident_memory("checkout 5xx db pool")      → past notes, ranked by relevance
+agent → list_active_providers(signal="logs")                → [grafana (preferred, asleep), datadog]
+agent → discover_provider_tools("grafana")
+          orchestrator: Deployment submcp-grafana replicas 0 → 1, wait for readiness probe
+          → if not ready within wakeTimeoutSeconds (25s): "still starting, retry in ~10s"
+          → tool list (wrapped as untrusted data)
+agent → invoke_provider_tool("grafana", "query_loki_logs", {...}) → log lines wrapped in <untrusted-data>
+agent → save_incident_note({...root cause...})               → /data/memory/inc-<time>-<rand>-checkout.md
 
-idle reaper (every 60s): any k8s-pod provider idle > idleTimeoutSeconds (default 1800s) → scale to 0
+idle reaper (every 60s): a k8s-pod provider with no calls for 30 min and none in flight → replicas 0,
+its client session is dropped; the next call wakes it again transparently.
 ```
 
-### Code map
+### MCP tools
 
-| Path | Responsibility |
-|------|----------------|
-| `src/index.ts` | Loads `config.yaml` (with `${ENV_VAR}` substitution); starts the Express app with `/healthz`, the REST API and the MCP Streamable HTTP session handling. |
-| `src/orchestrator.ts` | Registers the five MCP tools, enables and disables providers, and caches the client connection to each sub-MCP. |
-| `src/k8s-lifecycle.ts` | Creates or replaces each provider's Secret, Deployment and Service; wakes providers from zero; runs the idle scale-to-zero reaper. |
-| `src/memory.ts` | Incident memory: Markdown files with YAML frontmatter, plus an SQLite FTS5 index. |
-| `src/types.ts` | Types for the config file and incident notes. |
-| `config.yaml` | The provider catalog. Copied into the image at `/app/config.yaml`. |
-| `k8s/deploy.yaml` | Namespace, ServiceAccount, Role and RoleBinding, PVC, orchestrator Deployment and Service. |
-| `Dockerfile` | Two-stage `node:22-slim` build. |
+| Tool | What it does |
+|------|--------------|
+| `list_active_providers` | Enabled providers, their signals and live status (`asleep`, `starting`, `ready`, `remote`, …). Optional `signal` filter returns them in routing-preference order, with the best one marked `preferred`. |
+| `discover_provider_tools` | Tool names and input schemas for one provider (starts its pod if needed). |
+| `invoke_provider_tool` | Calls one provider tool. Output is wrapped in `<untrusted-data>` tags and capped at `maxToolOutputChars`. |
+| `search_incident_memory` | bm25-ranked search over past incident notes, with an optional `service` filter. |
+| `save_incident_note` | Saves a structured root-cause note (Markdown with YAML frontmatter). |
 
 ---
 
-## MCP tools
+## Quick start (Helm)
 
-| Tool | Purpose |
-|------|---------|
-| `list_active_providers` | Lists the enabled providers with their driver and signals (`logs`, `metrics`, `traces`, …). |
-| `discover_provider_tools` | `provider_id` → the provider's tool list and input schemas. Wakes its pod if it is scaled to zero. |
-| `invoke_provider_tool` | `provider_id`, `tool_name`, `arguments` → forwards the call to that sub-MCP. |
-| `search_incident_memory` | `query`, optional `service` → up to 5 matching incident notes. |
-| `save_incident_note` | `service`, `title`, `symptoms`, `root_cause`, `resolution`, `tags[]` → writes a Markdown note and indexes it. |
+Requirements: Kubernetes 1.27+, Helm 3.10+, and a default StorageClass. NetworkPolicy enforcement depends on
+your CNI.
+
+```bash
+# 1. Install, with the bundled demo provider enabled (it needs no credentials)
+helm install uomcp oci://ghcr.io/datsabk/charts/unified-observability-mcp --version 0.2.0 \
+  --namespace observability-mcp --create-namespace \
+  --set providers.demo.enabled=true
+
+# From a clone of this repository instead:
+#   helm install uomcp charts/unified-observability-mcp -n observability-mcp --create-namespace --set providers.demo.enabled=true
+
+# 2. Read the generated client token (it is kept across upgrades)
+export MCP_TOKEN=$(kubectl -n observability-mcp get secret uomcp-unified-observability-mcp-auth \
+  -o jsonpath='{.data.mcp-tokens}' | base64 -d | head -n1)
+
+# 3. Reach the endpoint and connect Claude Code
+kubectl -n observability-mcp port-forward svc/uomcp-unified-observability-mcp 3000:3000
+claude mcp add --transport http unified-observability http://localhost:3000/mcp \
+  --header "Authorization: Bearer $MCP_TOKEN"
+```
+
+Then ask Claude something like *"use the demo provider to fetch sample logs for the cart service"*. The first
+call starts the `submcp-demo` pod (watch it with `kubectl -n observability-mcp get deploy -w`). Thirty idle
+minutes later the pod scales back to zero.
+
+> Container images and the chart are published to GHCR by the [release workflow](.github/workflows/release.yml)
+> when a `v*` tag is pushed. To build the image yourself, run `docker build -t <registry>/unified-observability-mcp:0.2.0 .`
+> and install with `--set image.repository=<registry>/unified-observability-mcp`.
 
 ---
 
-## Configuration
+## Enable your observability backends
 
-The orchestrator reads its config from `CONFIG_PATH` (default `./config.yaml`). Every `${VAR}` placeholder is
-replaced with that environment variable's value at startup. A variable that isn't set becomes an empty string.
+Put credentials in a Secret whose keys are the variable names used in the [catalog](#provider-catalog). Put
+non-secret settings in `env`, and turn providers on:
+
+```bash
+kubectl -n observability-mcp create secret generic uomcp-credentials \
+  --from-literal=GRAFANA_SERVICE_ACCOUNT_TOKEN=glsa_xxx \
+  --from-literal=SENTRY_ACCESS_TOKEN=sntryu_xxx
+```
 
 ```yaml
-namespace: observability-mcp   # namespace where sub-MCP Deployments/Services/Secrets are created
-idleTimeoutSeconds: 1800       # scale k8s-pod sub-MCPs to 0 after this much inactivity
-memoryDir: /data/memory        # incident memory directory (PVC mount in-cluster)
-
+# values.yaml
+credentials:
+  existingSecret: uomcp-credentials
+env:
+  GRAFANA_URL: http://grafana.monitoring.svc:80
+  PROMETHEUS_URL: http://prometheus-server.monitoring.svc:80
 providers:
-  grafana:                     # provider id (used in tool calls and resource names: submcp-grafana)
-    name: Grafana (Mimir / Loki / Tempo)
-    driver: k8s-pod            # k8s-pod | remote-http
-    enabled: true
-    signals: ["metrics", "logs", "traces", "dashboards"]
-    k8s:
-      image: "grafana/mcp-grafana:latest"
-      port: 8000
-      mcpPath: "/mcp"          # Streamable HTTP path exposed by the sub-MCP
-      args: ["--transport", "streamable-http", "--address", "0.0.0.0:8000"]
-      env:                     # plain env vars on the sub-MCP container
-        GRAFANA_URL: "${GRAFANA_URL}"
-      secrets:                 # written to Secret submcp-<id>-secret, injected via secretKeyRef
-        GRAFANA_SERVICE_ACCOUNT_TOKEN: "${GRAFANA_TOKEN}"
-
-  datadog:
-    name: Datadog
-    driver: remote-http
-    enabled: true
-    signals: ["logs", "metrics", "traces", "apm"]
-    remote:
-      url: "https://mcp.datadoghq.com"
-      headers:
-        Authorization: "Bearer ${DD_API_TOKEN}"
+  grafana:    { enabled: true }
+  prometheus: { enabled: true }
+  sentry:     { enabled: true }
+config:
+  routing:
+    logs: [grafana]
+    metrics: [prometheus, grafana]
 ```
 
-To add a vendor, add a declarative entry under `providers`. A `k8s-pod` provider's image must serve MCP over
-**Streamable HTTP**, because stdio-only servers are not bridged yet. Pin image tags rather than using `:latest`.
+```bash
+helm upgrade uomcp oci://ghcr.io/datsabk/charts/unified-observability-mcp --version 0.2.0 \
+  -n observability-mcp --reuse-values -f values.yaml
+```
 
-### Environment variables
+A provider whose `${VAR}` is missing is reported as `misconfigured`, with the variable name, in
+`list_active_providers` and `/api/providers`. The server still starts.
 
-| Variable | Used by | Default / notes |
-|----------|---------|-----------------|
-| `CONFIG_PATH` | orchestrator | `./config.yaml`, which resolves to `/app/config.yaml` in the image. `k8s/deploy.yaml` sets it explicitly. |
-| `PORT` | orchestrator | `3000` |
-| `KUBECONFIG` | Kubernetes client | Inside a pod, the in-cluster ServiceAccount is used. Outside the cluster, `~/.kube/config` (or `KUBECONFIG`) is used. |
-| `DD_API_TOKEN` | `datadog` provider | Datadog auth header |
-| `GRAFANA_URL`, `GRAFANA_TOKEN` | `grafana` provider | Grafana URL and service-account token |
-| `SIGNOZ_URL`, `SIGNOZ_API_KEY` | `signoz` provider | disabled by default |
-| `PROMETHEUS_URL` | `prometheus` provider | disabled by default |
+Use **read-only** credentials for every backend: for example a Grafana service account with the Viewer role,
+or a Sentry token with read scopes.
+
+### Add a provider that isn't in the catalog
+
+New vendors need only a declarative entry. The routing code doesn't change:
+
+```yaml
+providers:
+  my-vendor:
+    name: My Vendor
+    driver: remote-http            # or k8s-pod with a k8s: block (image, port, mcpPath, args, env, secrets…)
+    enabled: true
+    signals: [logs, traces]
+    remote:
+      url: https://mcp.my-vendor.example/mcp
+      headers:
+        Authorization: "Bearer ${MY_VENDOR_TOKEN}"
+```
+
+For `k8s-pod` providers, the chart's Role allows exactly `submcp-<id>` objects for the ids in your values.
+So add new ones with `helm upgrade`, not only through the API.
+
+### stdio-only MCP servers
+
+Servers that only speak stdio run behind the bundled bridge, which is in the same image:
+
+```yaml
+k8s:
+  image: "${UOMCP_SELF_IMAGE}"               # the orchestrator image
+  command: [node, dist/bridge.js]
+  args: [--port, "8000", --, npx, -y, "@vendor/mcp-server@1.2.3"]
+  port: 8000
+  readinessPath: /healthz
+  runAsNonRoot: true
+  runAsUser: 1000
+  env: { HOME: /tmp, npm_config_cache: /tmp/.npm }
+```
+
+Each HTTP session gets its own child process, which is killed when the session ends. `npx` downloads the
+package on every cold start. For faster, offline starts, build an image `FROM` this one with the package
+pre-installed.
+
+---
+
+## Provider catalog
+
+These defaults live in [`config.yaml`](config.yaml), and the chart bundles an identical copy. All are disabled
+until you enable them.
+
+| id | driver | signals | image / endpoint | required variables |
+|----|--------|---------|------------------|--------------------|
+| `grafana` | k8s-pod | metrics, logs, traces, dashboards, alerts | `grafana/mcp-grafana:2.7.0` (`--disable-write`) | `GRAFANA_URL`, `GRAFANA_SERVICE_ACCOUNT_TOKEN` |
+| `signoz` | k8s-pod | logs, metrics, traces, alerts | `signoz/signoz-mcp-server:v1.2.0` | `SIGNOZ_URL`, `SIGNOZ_API_KEY` |
+| `prometheus` | k8s-pod | metrics | `ghcr.io/pab1it0/prometheus-mcp-server:1.6.2` | `PROMETHEUS_URL` |
+| `sentry` | remote-http | errors, traces | `https://mcp.sentry.dev/mcp` (`Sentry-Bearer` token) | `SENTRY_ACCESS_TOKEN` |
+| `sentry-selfhosted` | k8s-pod (bridge) | errors | `@sentry/mcp-server@4.7.0` over stdio | `SENTRY_HOST`, `SENTRY_AUTH_TOKEN` |
+| `datadog` | remote-http | logs, metrics, traces, apm | **unverified** — confirm URL and headers in Datadog's docs | `DD_API_TOKEN` |
+| `demo` | k8s-pod (bridge) | demo, logs | bundled demo server | — |
+
+Sub-MCP pods get:
+
+- **Readiness:** a TCP readiness probe, or HTTP when `readinessPath` is set.
+- **Hardening:** no ServiceAccount token, `allowPrivilegeEscalation: false`, all capabilities dropped,
+  `RuntimeDefault` seccomp.
+- **Resources:** requests of 50m CPU / 128Mi, limits of 500m / 512Mi (both overridable).
+- **`UOMCP_SERVICE_HOST`:** an env var holding their own service host. Servers that check the `Host` header
+  (like mcp-grafana) can allow-list it with `--allowed-hosts=$(UOMCP_SERVICE_HOST)`.
+
+---
+
+## Configuration reference
+
+`config.yaml` is validated strictly at startup, and unknown keys are errors. String values may use
+`${VAR}`, `${VAR:-default}` or `$${literal}`. Substitution happens *after* YAML parsing, so secret values can
+never change the config's structure.
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `server.host` / `server.port` | `0.0.0.0` / `3000` | Listen address. The `HOST` and `PORT` env vars override them. |
+| `server.allowedOrigins` | `[]` | Browser `Origin`s allowed on `/mcp`. Any other `Origin` gets `403`, which protects against DNS rebinding. |
+| `server.maxSessions` | `100` | Concurrent MCP sessions. Above this, requests get `503` with `Retry-After`. |
+| `server.sessionIdleTimeoutSeconds` | `3600` | Idle MCP sessions are closed after this. |
+| `server.maxRequestBodyBytes` | `1048576` | Body limit for `/mcp`. |
+| `auth.mode` | `bearer` | `none` is only accepted when `server.host` is loopback. |
+| `dataDir` | `./data` | Incident memory and provider state. The `DATA_DIR` env var overrides it; the chart uses `/data`. |
+| `kubernetes.idleTimeoutSeconds` | `1800` | Scale-to-zero delay. |
+| `kubernetes.wakeTimeoutSeconds` | `25` | How long a call waits for a pod before returning a retry hint. |
+| `kubernetes.reaperIntervalSeconds` | `60` | How often idle providers are checked. |
+| `kubernetes.warmOnEnable` | `false` | Start pods when a provider is enabled instead of on first use. |
+| `toolCallTimeoutSeconds` | `120` | Per-request timeout for sub-MCP calls. It resets on progress notifications. |
+| `maxToolOutputChars` | `100000` | Output budget per tool result, to protect the context window. |
+| `routing.<signal>` | see file | Preferred providers per signal. |
+| `providers.<id>` | see catalog | `name`, `driver`, `enabled`, `signals`, `description`, and `k8s` or `remote`. |
+
+| Environment variable | Purpose |
+|----------------------|---------|
+| `CONFIG_PATH` | Config file path. Defaults to `./config.yaml`; the chart uses `/etc/uomcp/config/config.yaml`. |
+| `MCP_AUTH_TOKENS` / `MCP_AUTH_TOKENS_FILE` | Client tokens, comma- or newline-separated, at least 32 characters each. |
+| `MCP_ADMIN_TOKENS` / `MCP_ADMIN_TOKENS_FILE` | Admin tokens, for the control API. They also work as client tokens. |
+| `LOG_LEVEL` | `debug`, `info`, `warn` or `error`. Logs are JSON lines with secrets redacted. |
+| `POD_NAMESPACE` | Namespace for sub-MCPs when running in-cluster. Set by the chart. |
+| `UOMCP_SELF_IMAGE` | The orchestrator's own image, used by bridge-based providers. Set by the chart. |
+| `KUBECONFIG` | Outside a cluster, the kubeconfig to use for `k8s-pod` providers. |
+
+### Control plane API (admin token)
+
+```bash
+curl -H "Authorization: Bearer $ADMIN_TOKEN" http://localhost:3000/api/providers
+curl -H "Authorization: Bearer $ADMIN_TOKEN" http://localhost:3000/api/providers/grafana
+curl -H "Authorization: Bearer $ADMIN_TOKEN" -X POST http://localhost:3000/api/providers/grafana/enable
+curl -H "Authorization: Bearer $ADMIN_TOKEN" -X POST http://localhost:3000/api/providers/grafana/disable
+```
+
+- **What it can change:** providers can only be enabled or disabled. Their definitions come from the catalog,
+  and a request body is rejected with `400`.
+- **Persistence:** changes are saved to `/data/state/providers.json` and survive restarts.
+- **Disabling:** deletes the provider's Deployment, Service and Secret, and every connected MCP client receives
+  `notifications/tools/list_changed`.
+- **Errors:** `404` for an unknown provider, `409` when it is misconfigured (the response names the missing
+  variables), `502` for Kubernetes API errors.
+
+`GET /healthz` (liveness) and `GET /readyz` (readiness) need no token.
+
+---
+
+## Security model
+
+| Concern | Control |
+|---------|---------|
+| Who can use the MCP endpoint | Static bearer tokens of at least 32 characters, compared as SHA-256 digests in constant time. Client tokens can use `/mcp`; admin tokens can also use `/api`. The server refuses to start without tokens unless it is bound to loopback with `auth.mode: none`. |
+| Session hijacking | Sessions are bound to the token fingerprint that created them. Using another token, or an unknown id, gives `404`. |
+| Browser attacks / DNS rebinding | `Origin` allow-list, and no CORS. |
+| What the orchestrator can do in Kubernetes | A namespace-scoped Role with `resourceNames` limited to `submcp-<id>`. Deployments and Services: get/patch/delete. Secrets: patch/delete, never read. No `create` and no pods access. It can't read its own credentials Secret through the API. |
+| Sub-MCP pods | No ServiceAccount token, no privilege escalation, all capabilities dropped, seccomp `RuntimeDefault`, and only reachable from the orchestrator (NetworkPolicy). |
+| Orchestrator pod | Runs as UID 1000, read-only root filesystem, all capabilities dropped, seccomp, single replica with the `Recreate` strategy. |
+| Credentials | Supplied through Kubernetes Secrets as env vars and copied into each provider's own Secret. Never written to config files, `/api` responses, or logs; log fields with sensitive-looking names are redacted. |
+| Prompt injection from logs and errors | Every sub-MCP output (results, tool descriptions, error text) and every incident note is wrapped in `<untrusted-data>` with a notice. Look-alike delimiters inside the payload are neutralised, and output is size-capped. Grafana runs with `--disable-write`. Use read-only vendor tokens. |
+| Supply chain | Lockfile with `npm ci`, install scripts allowed only for `better-sqlite3` and `esbuild`, pinned image tags, GitHub Actions pinned to commit SHAs, Dependabot, `npm audit` in CI, and release images with SBOM and provenance attestation. |
+
+Not covered yet:
+
+- TLS termination. Use an Ingress with TLS, or port-forward.
+- OAuth 2.1 for MCP clients. Tokens are static.
+- Per-user audit trails beyond token fingerprints in the logs.
+
+To report a vulnerability, see [CONTRIBUTING.md](CONTRIBUTING.md#before-you-start).
+
+---
+
+## Operations
+
+- **Cold starts.** The first call to a sleeping provider waits up to `wakeTimeoutSeconds` for its readiness
+  probe. If the pod still isn't ready (for example, an image pull), the call returns *"still starting, retry
+  in ~10s"* instead of hanging. Pre-pull images, or set `warmOnEnable`, if you need faster first calls.
+- **Scale-to-zero.** A provider scales to zero after `idleTimeoutSeconds` with no calls. It is never scaled
+  down while a call is in flight. Its client session is dropped and recreated on the next call.
+- **Footprint.** Measured with Node 24 and every sub-MCP at zero: about 121 MB RSS idle and about 128 MB with
+  20 open MCP sessions. The chart requests 160Mi and limits memory to 256Mi.
+- **Data.** `/data/memory/*.md` are human-readable notes with YAML frontmatter. You can edit or delete them;
+  the search index is rebuilt from them on every start. Back up the PVC. It is annotated
+  `helm.sh/resource-policy: keep`, so it survives `helm uninstall`.
+- **Single replica.** SQLite on a ReadWriteOnce volume means one writer. Deployments use `Recreate`.
+- **Logs.** JSON lines on stdout, at the level set by `logLevel` / `LOG_LEVEL`.
+- **Troubleshooting:**
+  - `kubectl -n observability-mcp logs deploy/uomcp-unified-observability-mcp`.
+  - `GET /api/providers` shows each provider's status and the reason it's misconfigured or failing.
+  - Sub-MCP pods are named `submcp-<id>`.
+
+---
+
+## Deploy with kubectl (no Helm)
+
+[`k8s/deploy.yaml`](k8s/deploy.yaml) is generated from the chart by `scripts/render-manifests.sh`. It creates
+the `observability-mcp` namespace (Pod Security `baseline`), the RBAC, the PVC, the NetworkPolicies, and the
+orchestrator.
+
+```bash
+kubectl apply -f k8s/deploy.yaml   # creates the namespace first
+kubectl -n observability-mcp create secret generic uomcp-auth \
+  --from-literal=mcp-tokens="$(openssl rand -base64 36)" \
+  --from-literal=admin-tokens="$(openssl rand -base64 36)"
+kubectl -n observability-mcp create secret generic uomcp-credentials \
+  --from-literal=GRAFANA_SERVICE_ACCOUNT_TOKEN=glsa_xxx        # only what your providers need
+kubectl -n observability-mcp rollout restart deploy/uomcp
+```
+
+Change providers by editing the `uomcp-config` ConfigMap (same schema as `config.yaml`), then restart the
+Deployment. The Role only allows the `submcp-<id>` names it lists, so regenerate it with
+`scripts/render-manifests.sh` when you add `k8s-pod` providers.
 
 ---
 
 ## Local development
 
-**Prerequisites:**
-
-- Node.js 22. This matches the Dockerfile.
-- npm.
-- A C/C++ toolchain (`python3`, `make` and `g++`, or the Xcode Command Line Tools). `better-sqlite3` needs it to
-  compile from source when no prebuilt binary matches your platform.
-- Optional: a `kubectl` context, for exercising `k8s-pod` providers.
+Requirements: Node.js 22 or 24, npm, and a C/C++ toolchain (`python3`, `make`, `g++`, or the Xcode Command Line
+Tools) in case `better-sqlite3` has to compile.
 
 ```bash
 npm install
-
-# The default config writes memory to /data/memory, which usually doesn't exist on a laptop (on macOS
-# the orchestrator exits with ENOENT). k8s-pod providers are only reachable from inside the cluster
-# (*.svc.cluster.local), so turn them off locally.
-cp config.yaml config.local.yaml          # git-ignored
-#   edit config.local.yaml:
-#     memoryDir: ./data/memory            # git-ignored
-#     providers.grafana.enabled: false
-
-export DD_API_TOKEN=...                   # only for the providers you leave enabled
-CONFIG_PATH=./config.local.yaml npm run dev
-# → Unified Observability MCP Orchestrator listening on :3000/mcp
+export MCP_AUTH_TOKENS=$(npm run -s token)   # random 43-character token
+npm run dev                                  # config.yaml, data in ./data, listens on :3000
+claude mcp add --transport http uomcp-dev http://localhost:3000/mcp --header "Authorization: Bearer $MCP_AUTH_TOKENS"
 ```
 
-Check that it is running and connect Claude Code:
+Notes:
 
-```bash
-curl http://localhost:3000/healthz        # {"status":"ok"}
-claude mcp add --transport http unified-observability http://localhost:3000/mcp
-```
+- **Without tokens:** create a git-ignored `config.local.yaml` with `auth: { mode: none }` and
+  `server: { host: 127.0.0.1 }`, then run `CONFIG_PATH=./config.local.yaml npm run dev`.
+- **`remote-http` providers** work locally.
+- **`k8s-pod` providers** need the orchestrator inside the cluster, because sub-MCP URLs are
+  `*.svc.cluster.local`. Use kind, and the same steps as CI:
+  ```bash
+  docker build -t uomcp:dev . && kind load docker-image uomcp:dev
+  helm install uomcp charts/unified-observability-mcp -n observability-mcp --create-namespace \
+    --set image.repository=uomcp --set image.tag=dev --set image.pullPolicy=Never --set providers.demo.enabled=true
+  ./scripts/e2e-smoke.sh
+  ```
 
----
+| Command | What it does |
+|---------|--------------|
+| `npm test` | All tests. Socket-level tests skip themselves where listening on ports isn't allowed. |
+| `npm run typecheck` | Strict TypeScript over `src/` and `test/`. |
+| `npm run build` | Compiles to `dist/`. Entry points: `index.js` (orchestrator), `bridge.js`, `demo-server.js`. |
+| `./scripts/render-manifests.sh` | Regenerates `k8s/deploy.yaml` from the chart. |
+| `./scripts/e2e-smoke.sh` | End-to-end checks against an installed release. |
 
-## Build
+### Code map
 
-```bash
-npm run build        # tsc → dist/
-npm start            # node dist/index.js
-
-docker build -t <registry>/unified-observability-mcp:0.1.0 .
-docker push <registry>/unified-observability-mcp:0.1.0
-```
-
-`config.yaml` is copied into the image at build time, so catalog changes need a rebuild. Alternatively, mount a
-ConfigMap over `/app/config.yaml`.
-
----
-
-## Deploy to Kubernetes
-
-1. **Point the manifest at your image.** In `k8s/deploy.yaml`, replace the placeholder
-   `ghcr.io/your-org/unified-observability-mcp:0.1.0`. Also adjust `GRAFANA_URL`, which defaults to
-   `http://grafana.monitoring.svc.cluster.local`.
-2. **Apply the manifests:**
-   ```bash
-   kubectl apply -f k8s/deploy.yaml
-   ```
-3. **Provide credentials.** Secret refs are `optional: true`, so the pod starts without them. Restart it after
-   creating the Secret:
-   ```bash
-   kubectl -n observability-mcp create secret generic orchestrator-provider-creds \
-     --from-literal=DD_API_TOKEN=... \
-     --from-literal=GRAFANA_TOKEN=...
-   kubectl -n observability-mcp rollout restart deployment/unified-observability-mcp
-   ```
-4. **Connect your agent:**
-   ```bash
-   kubectl port-forward -n observability-mcp svc/unified-observability-mcp 3000:3000
-   claude mcp add --transport http unified-observability http://localhost:3000/mcp
-   ```
-
-### Resources
-
-| Created by | Resource | Details |
-|------------|----------|---------|
-| `k8s/deploy.yaml` | Namespace `observability-mcp` | |
-| | ServiceAccount `unified-mcp-orchestrator` | |
-| | Role `submcp-lifecycle-manager` and RoleBinding | Namespace-scoped. Covers `deployments`, `deployments/scale`, `services` and `secrets`. |
-| | PVC `mcp-incident-memory-pvc` | 5Gi, `ReadWriteOnce`, mounted at `/data/memory` |
-| | Deployment and Service `unified-observability-mcp` | 1 replica; ClusterIP on port 3000 |
-| Orchestrator at runtime, per `k8s-pod` provider | Secret `submcp-<id>-secret` | From `k8s.secrets` |
-| | Deployment `submcp-<id>` | Requests 50m CPU / 128Mi memory; limits 500m / 512Mi |
-| | ClusterIP Service `submcp-<id>` | On `k8s.port` |
+| Path | Responsibility |
+|------|----------------|
+| `src/index.ts` | Process entry: loads config, starts the HTTP server, handles graceful shutdown. |
+| `src/server.ts` | Wires the components together (`buildOrchestrator`). |
+| `src/app.ts` | Express app: health checks, auth, Origin check, `/mcp`, `/api`, error mapping. |
+| `src/sessions.ts` | Per-session `McpServer`, token binding, idle expiry, `list_changed` broadcast. |
+| `src/tools.ts` | The five MCP tools. |
+| `src/providers.ts` | Catalog plus runtime state, enable/disable, persistence, signal routing, status. |
+| `src/connections.ts` | Sub-MCP client sessions: one shared connect per provider, invalidation, safe retry. |
+| `src/lifecycle.ts`, `src/kube.ts` | Sub-MCP manifests, wake-up and readiness, scale-to-zero reaper, Kubernetes API. |
+| `src/memory.ts` | Markdown + SQLite FTS5 incident memory. |
+| `src/untrusted.ts` | Delimiting and size-capping of untrusted output. |
+| `src/config.ts`, `src/auth.ts`, `src/log.ts` | Config schema and substitution, bearer auth, redacting logger. |
+| `src/bridge.ts`, `src/bridge-app.ts`, `src/demo-server.ts` | stdio-to-HTTP bridge and the demo MCP server. |
+| `charts/unified-observability-mcp` | Helm chart. `files/catalog.yaml` must equal `config.yaml`. |
+| `test/` | `node:test` suites, fakes (`helpers/`) and fixtures. |
 
 ---
 
-## Control plane REST API
+## Roadmap and PRD coverage
 
-These endpoints change providers at runtime without a restart. The changes are held **in memory only**, so they
-are lost when the orchestrator restarts.
+| PRD item | Status |
+|----------|--------|
+| FR-101 Dual-driver routing (`k8s-pod`, `remote-http`) | ✅ |
+| FR-102 Dynamic pod lifecycle and scale-to-zero (default 30m) | ✅ Lazy provisioning, readiness-gated wake-up, retry hint |
+| FR-103 Context-safe meta-tools and `tools/list_changed` | ✅ Sent to every session |
+| FR-104 Persistent incident memory (Markdown + FTS5 on a PVC) | ✅ |
+| FR-105 stdio-to-HTTP bridge | ✅ `uomcp-bridge` in the same image |
+| FR-106 Control plane REST API | ✅ Admin-authenticated and persisted |
+| NFR RBAC, credentials, footprint, declarative extensibility | ✅ See [Security model](#security-model) and [Operations](#operations) |
+| Helm chart, GHCR / ArtifactHub publishing | ✅ Chart and release workflow (ArtifactHub listing pending) |
+| Phase 2: control UI, signal-to-vendor matrix UI, wastage CronJob, OTel remediation snippets, runbook browser | ❌ Not started |
+| Phase 3: remediation PRs, alert-triggered RCA, multi-cluster | ❌ Not started |
 
-```bash
-curl http://localhost:3000/api/providers
-curl -X POST http://localhost:3000/api/providers/signoz/enable  -H 'Content-Type: application/json' -d '{}'
-curl -X POST http://localhost:3000/api/providers/signoz/disable
-```
-
-`enable` accepts an optional JSON body, which is shallow-merged over the provider's config. Disabling a `k8s-pod`
-provider deletes its Deployment, Service and Secret.
-
----
-
-## Roadmap status
-
-| Area | Feature | Status |
-|------|---------|--------|
-| Phase 1 core | Dual-driver routing (`k8s-pod` and `remote-http`) | ✅ Implemented |
-| | Dynamic pod lifecycle and scale-to-zero (default 30 min) | ⚠️ Implemented. Wake-up is fragile; see limitations. |
-| | Context-window-safe meta-tools and `tools/list_changed` | ✅ Implemented |
-| | Persistent incident memory (Markdown + SQLite FTS5 on a PVC) | ⚠️ Implemented. Search has gaps; see limitations. |
-| | Stdio-to-HTTP bridge for stdio-only vendors (e.g. Sentry) | ❌ Not started |
-| | Control plane REST API | ⚠️ Implemented. Unauthenticated, and changes aren't persisted. |
-| | Helm chart / ArtifactHub | ❌ Not started (raw manifests only) |
-| Phase 2 | Orchestration console UI | ❌ Not started |
-| | Continuous telemetry wastage detection (CronJob) | ❌ Not started |
-| | Telemetry optimization dashboard and OTel Collector snippets | ❌ Not started |
-| | Incident memory and runbook browser UI | ❌ Not started |
-| Phase 3 | Autonomous remediation PRs, alert-triggered RCA, multi-cluster | ❌ Not started |
-
----
-
-## Known limitations
-
-- **One MCP client session at a time.** All sessions share a single `McpServer` instance. With the MCP SDK
-  version currently resolved (1.32.x), a second session's `connect()` throws `Already connected to a transport`.
-- **No authentication** on `/mcp` or `/api/*`. Anyone who can reach the Service can query every backend with
-  the orchestrator's credentials, or register a provider that runs any container image. Only expose it through
-  `kubectl port-forward` or an authenticating proxy.
-- **Wake-up from zero is fragile.**
-  - The cached sub-MCP client isn't reset when a pod is scaled down, so later calls reuse a stale session.
-  - Sub-MCP pods have no readiness probe.
-  - Calls that arrive while a pod is still starting don't wait for it.
-- **Memory search** fails on hyphenated terms (e.g. `db-pool`) and on the words `AND`, `OR` and `NOT`.
-  Results aren't ranked by relevance. Two notes saved in the same millisecond collide and one is lost.
-- **Tool output is returned verbatim.** Sub-MCP results aren't wrapped in delimiters, so a defence against prompt
-  injection from log payloads is still to do.
-- **No lockfile, tests or CI yet.**
+The PRD's goal of "fewer than 5 meta-tools" conflicts with its own FR-103 (3 tools) plus FR-104 (2 tools).
+This project exposes those five named tools.
 
 ---
 

@@ -43,11 +43,16 @@ jobs:
         with:
           persist-credentials: false
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Catalog bundled in the chart matches config.yaml
         run: diff -u config.yaml charts/unified-observability-mcp/files/catalog.yaml
       - run: helm lint charts/unified-observability-mcp
       - name: k8s/deploy.yaml is up to date
-        run: ./scripts/render-manifests.sh && git diff --exit-code k8s/deploy.yaml
+        run: node scripts/check-manifests.mjs
       - name: Validate manifests against Kubernetes schemas
         env:
           KUBECONFORM_VERSION: v0.8.0
@@ -86,6 +91,13 @@ jobs:
       - name: Diagnostics
         if: failure()
         run: |
+          # Also surface diagnostics as annotations, readable through the checks API.
+          annotate() { local title="$1"; shift; local body; body=$("$@" 2>&1 | tail -n 60 | sed -e "s/%/%25/g" -e "s/\r/%0D/g" | awk "BEGIN{ORS=\"%0A\"} {print}"); echo "::error title=${title}::${body}"; }
+          annotate "workloads" kubectl -n observability-mcp get pods,deploy,svc -o wide
+          annotate "orchestrator logs" kubectl -n observability-mcp logs deploy/uomcp-unified-observability-mcp --tail=60
+          annotate "demo sub-MCP logs" kubectl -n observability-mcp logs deploy/submcp-demo --tail=40
+          annotate "events" bash -c "kubectl -n observability-mcp get events --sort-by=.lastTimestamp | tail -40"
+          annotate "orchestrator pod" bash -c "kubectl -n observability-mcp describe pods -l app.kubernetes.io/component=orchestrator | tail -60"
           kubectl -n observability-mcp get all,networkpolicy,role,rolebinding,secret,configmap -o wide || true
           kubectl -n observability-mcp describe pods || true
           kubectl -n observability-mcp logs deploy/uomcp-unified-observability-mcp --tail=300 || true

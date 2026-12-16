@@ -14,7 +14,11 @@ URL="http://127.0.0.1:${PORT}/mcp"
 PF_PID=""
 
 log() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
-fail() { printf '\033[31mFAIL: %s\033[0m\n' "$*" >&2; exit 1; }
+fail() {
+  printf '\033[31mFAIL: %s\033[0m\n' "$*" >&2
+  [ -n "${GITHUB_ACTIONS:-}" ] && printf '::error title=e2e smoke::%s\n' "$(printf '%s' "$*" | head -c 3000 | sed -e 's/%/%25/g' | awk 'BEGIN{ORS="%0A"} {print}')"
+  exit 1
+}
 
 port_forward() {
   [ -n "$PF_PID" ] && kill "$PF_PID" 2>/dev/null || true

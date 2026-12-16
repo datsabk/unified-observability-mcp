@@ -100,6 +100,15 @@ describe("loadConfigFromString", () => {
     assert.equal(config.server.maxSessions, 100);
   });
 
+  test("defaults nested sections even when they are omitted or empty", () => {
+    for (const extra of ["", "server: {}\nauth: {}\nkubernetes: {}"]) {
+      const { config } = loadConfigFromString(minimal(grafana, extra), {});
+      assert.equal(config.auth.mode, "bearer");
+      assert.equal(config.server.port, 3000);
+      assert.equal(config.kubernetes.wakeTimeoutSeconds, 25);
+    }
+  });
+
   test("lets PORT, HOST and DATA_DIR env vars override the file", () => {
     const { config } = loadConfigFromString(minimal(grafana), { PORT: "8123", HOST: "127.0.0.1", DATA_DIR: "/tmp/x" });
     assert.equal(config.server.port, 8123);
