@@ -95,8 +95,9 @@ export async function buildOrchestrator(opts: BuildOptions): Promise<Orchestrato
 
   for (const [id, issues] of opts.loaded.providerIssues) log.warn("provider misconfigured", { provider: id, issues });
 
+  const saveLog = new Map<string, number[]>();
   const sessions = new SessionManager({
-    createServer: () => {
+    createServer: (principal) => {
       const server = new McpServer(
         { name: "unified-observability-mcp", version: VERSION },
         {
@@ -112,6 +113,9 @@ export async function buildOrchestrator(opts: BuildOptions): Promise<Orchestrato
         connections,
         lifecycle,
         memory,
+        principal,
+        memoryLimits: config.memory,
+        saveLog,
         toolCallTimeoutMs: config.toolCallTimeoutSeconds * 1000,
         maxToolOutputChars: config.maxToolOutputChars,
         log,
@@ -119,6 +123,7 @@ export async function buildOrchestrator(opts: BuildOptions): Promise<Orchestrato
       return server;
     },
     maxSessions: config.server.maxSessions,
+    maxSessionsPerPrincipal: config.server.maxSessionsPerPrincipal,
     idleTimeoutMs: config.server.sessionIdleTimeoutSeconds * 1000,
     log,
   });

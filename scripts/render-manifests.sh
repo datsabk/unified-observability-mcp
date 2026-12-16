@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Regenerate k8s/deploy.yaml (plain manifests for `kubectl apply`) from the Helm chart.
-# CI fails if the committed file is out of date.
+# Check that the committed file is current with: node scripts/check-manifests.mjs
 set -euo pipefail
 cd "$(dirname "$0")/.."
 NS=observability-mcp

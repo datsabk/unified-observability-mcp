@@ -1,6 +1,5 @@
 # Unified Observability MCP
 
-[![CI](https://github.com/datsabk/unified-observability-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/datsabk/unified-observability-mcp/actions/workflows/ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
 A Kubernetes-native [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server that puts many
@@ -101,23 +100,27 @@ its client session is dropped; the next call wakes it again transparently.
 
 ## Quick start (Helm)
 
-Requirements: Kubernetes 1.27+, Helm 3.10+, and a default StorageClass. NetworkPolicy enforcement depends on
-your CNI.
+Requirements: Kubernetes 1.27+, Helm 3.10+, Docker, and a default StorageClass. NetworkPolicy enforcement
+depends on your CNI. No prebuilt image is published yet, so you build it from this repository and push it to a
+registry your cluster can pull from. For kind, use `kind load docker-image` instead of pushing.
 
 ```bash
-# 1. Install, with the bundled demo provider enabled (it needs no credentials)
-helm install uomcp oci://ghcr.io/datsabk/charts/unified-observability-mcp --version 0.2.0 \
+# 1. Build and push the image (it also contains the stdio bridge and the demo server)
+git clone https://github.com/datsabk/unified-observability-mcp.git && cd unified-observability-mcp
+export IMAGE=registry.example.com/unified-observability-mcp
+docker build -t "$IMAGE:0.2.0" . && docker push "$IMAGE:0.2.0"
+
+# 2. Install, with the bundled demo provider enabled (it needs no credentials)
+helm install uomcp charts/unified-observability-mcp \
   --namespace observability-mcp --create-namespace \
+  --set image.repository="$IMAGE" \
   --set providers.demo.enabled=true
 
-# From a clone of this repository instead:
-#   helm install uomcp charts/unified-observability-mcp -n observability-mcp --create-namespace --set providers.demo.enabled=true
-
-# 2. Read the generated client token (it is kept across upgrades)
+# 3. Read the generated client token (it is kept across upgrades)
 export MCP_TOKEN=$(kubectl -n observability-mcp get secret uomcp-unified-observability-mcp-auth \
   -o jsonpath='{.data.mcp-tokens}' | base64 -d | head -n1)
 
-# 3. Reach the endpoint and connect Claude Code
+# 4. Reach the endpoint and connect Claude Code
 kubectl -n observability-mcp port-forward svc/uomcp-unified-observability-mcp 3000:3000
 claude mcp add --transport http unified-observability http://localhost:3000/mcp \
   --header "Authorization: Bearer $MCP_TOKEN"
@@ -127,9 +130,9 @@ Then ask Claude something like *"use the demo provider to fetch sample logs for 
 call starts the `submcp-demo` pod (watch it with `kubectl -n observability-mcp get deploy -w`). Thirty idle
 minutes later the pod scales back to zero.
 
-> Container images and the chart are published to GHCR by the [release workflow](.github/workflows/release.yml)
-> when a `v*` tag is pushed. To build the image yourself, run `docker build -t <registry>/unified-observability-mcp:0.2.0 .`
-> and install with `--set image.repository=<registry>/unified-observability-mcp`.
+`helm test uomcp -n observability-mcp` checks that the orchestrator is ready. `./scripts/e2e-smoke.sh` runs
+the full end-to-end check against the release. It needs the demo provider enabled; for a faster scale-to-zero
+check, install with `--set config.kubernetes.idleTimeoutSeconds=60 --set config.kubernetes.reaperIntervalSeconds=5`.
 
 ---
 
@@ -162,8 +165,7 @@ config:
 ```
 
 ```bash
-helm upgrade uomcp oci://ghcr.io/datsabk/charts/unified-observability-mcp --version 0.2.0 \
-  -n observability-mcp --reuse-values -f values.yaml
+helm upgrade uomcp charts/unified-observability-mcp -n observability-mcp --reuse-values -f values.yaml
 ```
 
 A provider whose `${VAR}` is missing is reported as `misconfigured`, with the variable name, in
@@ -307,7 +309,7 @@ curl -H "Authorization: Bearer $ADMIN_TOKEN" -X POST http://localhost:3000/api/p
 | Orchestrator pod | Runs as UID 1000, read-only root filesystem, all capabilities dropped, seccomp, single replica with the `Recreate` strategy. |
 | Credentials | Supplied through Kubernetes Secrets as env vars and copied into each provider's own Secret. Never written to config files, `/api` responses, or logs; log fields with sensitive-looking names are redacted. |
 | Prompt injection from logs and errors | Every sub-MCP output (results, tool descriptions, error text) and every incident note is wrapped in `<untrusted-data>` with a notice. Look-alike delimiters inside the payload are neutralised, and output is size-capped. Grafana runs with `--disable-write`. Use read-only vendor tokens. |
-| Supply chain | Lockfile with `npm ci`, install scripts allowed only for `better-sqlite3` and `esbuild`, pinned image tags, GitHub Actions pinned to commit SHAs, Dependabot, `npm audit` in CI, and release images with SBOM and provenance attestation. |
+| Supply chain | Lockfile with `npm ci`, install scripts allowed only for `better-sqlite3` and `esbuild`, pinned vendor image tags, and `npm audit --omit=dev` clean at release time. |
 
 Not covered yet:
 
@@ -380,7 +382,7 @@ Notes:
   `server: { host: 127.0.0.1 }`, then run `CONFIG_PATH=./config.local.yaml npm run dev`.
 - **`remote-http` providers** work locally.
 - **`k8s-pod` providers** need the orchestrator inside the cluster, because sub-MCP URLs are
-  `*.svc.cluster.local`. Use kind, and the same steps as CI:
+  `*.svc.cluster.local`. Use kind:
   ```bash
   docker build -t uomcp:dev . && kind load docker-image uomcp:dev
   helm install uomcp charts/unified-observability-mcp -n observability-mcp --create-namespace \
@@ -428,7 +430,7 @@ Notes:
 | FR-105 stdio-to-HTTP bridge | ✅ `uomcp-bridge` in the same image |
 | FR-106 Control plane REST API | ✅ Admin-authenticated and persisted |
 | NFR RBAC, credentials, footprint, declarative extensibility | ✅ See [Security model](#security-model) and [Operations](#operations) |
-| Helm chart, GHCR / ArtifactHub publishing | ✅ Chart and release workflow (ArtifactHub listing pending) |
+| Helm chart | ✅ Image and chart publishing (GHCR, ArtifactHub) not set up yet |
 | Phase 2: control UI, signal-to-vendor matrix UI, wastage CronJob, OTel remediation snippets, runbook browser | ❌ Not started |
 | Phase 3: remediation PRs, alert-triggered RCA, multi-cluster | ❌ Not started |
 

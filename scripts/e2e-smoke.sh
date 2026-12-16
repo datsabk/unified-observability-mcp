@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end smoke test against a real cluster (used by CI on kind).
+# End-to-end smoke test against a real cluster (e.g. a local kind cluster).
 # Prerequisite: the chart is installed with the demo provider enabled, e.g.
 #   helm install uomcp charts/unified-observability-mcp -n observability-mcp --create-namespace \
 #     --set providers.demo.enabled=true \
@@ -16,7 +16,6 @@ PF_PID=""
 log() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 fail() {
   printf '\033[31mFAIL: %s\033[0m\n' "$*" >&2
-  [ -n "${GITHUB_ACTIONS:-}" ] && printf '::error title=e2e smoke::%s\n' "$(printf '%s' "$*" | head -c 3000 | sed -e 's/%/%25/g' | awk 'BEGIN{ORS="%0A"} {print}')"
   exit 1
 }
 
@@ -98,7 +97,7 @@ echo "deployment: $(replicas)"
 
 log "invoke a tool; output is wrapped as untrusted data"
 out=$(tool_text_retry invoke_provider_tool '{"provider_id":"demo","tool_name":"sample_logs","arguments":{"service":"cart"}}')
-grep -q '<untrusted-data source="provider:demo"' <<<"$out" || fail "output not wrapped: $out"
+grep -qE '<untrusted-data-[0-9a-f]{16} source="provider:demo"' <<<"$out" || fail "output not wrapped: $out"
 grep -q 'db pool exhausted' <<<"$out" || fail "unexpected output: $out"
 
 log "incident memory round trip"

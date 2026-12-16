@@ -171,14 +171,18 @@ describe("orchestrator tools", () => {
 
   test("discover_provider_tools returns the sub-MCP tool list wrapped as untrusted data", async () => {
     const text = textOf(await callTool(app, MCP_TOKEN, session, "discover_provider_tools", { provider_id: "fakelogs" }));
-    assert.match(text, /<untrusted-data source="provider:fakelogs"/);
+    assert.match(text, /<untrusted-data-[0-9a-f]{16} source="provider:fakelogs"/);
     assert.match(text, /search_logs/);
   });
 
   test("invoke_provider_tool forwards the call and neutralises injected delimiters", async () => {
-    const text = textOf(await callTool(app, MCP_TOKEN, session, "invoke_provider_tool", { provider_id: "fakelogs", tool_name: "search_logs", arguments: { query: "oom" } }));
+    const res = await callTool(app, MCP_TOKEN, session, "invoke_provider_tool", { provider_id: "fakelogs", tool_name: "search_logs", arguments: { query: "oom" } });
+    const text = textOf(res);
+    const payload = textOf({ content: res!.content.slice(1) }); // after the leading notice
     assert.match(text, /match for oom/);
-    assert.equal(text.match(/<\/untrusted-data>/g)?.length, 1);
+    const tag = /<(untrusted-data-[0-9a-f]{16}) /.exec(text)![1]!;
+    assert.equal(payload.split(`</${tag}>`).length - 1, 1, "exactly one real closing tag in the payload");
+    assert.doesNotMatch(text, /<\/untrusted-data>/, "the injected closing tag must be neutralised");
   });
 
   test("returns a retry hint instead of hanging when a pod is still starting", async () => {

@@ -53,6 +53,18 @@ const remoteSpec = z
     }
   });
 
+/** Which of a provider's tools agents may discover and call. Patterns support "*" wildcards. */
+const toolPolicy = z
+  .object({
+    /** Only tools the sub-MCP annotates with readOnlyHint: true. */
+    readOnly: z.boolean().default(false),
+    /** If set, only tools matching one of these patterns. */
+    allow: z.array(z.string().min(1)).optional(),
+    /** Tools matching any of these patterns are never exposed. */
+    deny: z.array(z.string().min(1)).default([]),
+  })
+  .strict();
+
 const providerSchema = z
   .object({
     name: z.string().min(1),
@@ -62,6 +74,7 @@ const providerSchema = z
     description: z.string().optional(),
     k8s: k8sSpec.optional(),
     remote: remoteSpec.optional(),
+    tools: toolPolicy.prefault({}),
   })
   .strict()
   .superRefine((p, ctx) => {
@@ -78,6 +91,8 @@ const configSchema = z
         /** Browser Origins allowed to call /mcp. Requests with any other Origin header are rejected. */
         allowedOrigins: z.array(z.string()).default([]),
         maxSessions: z.number().int().min(1).default(100),
+        /** Per token, so one client cannot exhaust all sessions. */
+        maxSessionsPerPrincipal: z.number().int().min(1).default(20),
         sessionIdleTimeoutSeconds: z.number().int().min(60).default(3600),
         maxRequestBodyBytes: z.number().int().min(1024).default(1_048_576),
       })
@@ -94,6 +109,13 @@ const configSchema = z
         wakeTimeoutSeconds: z.number().int().min(5).max(300).default(25),
         /** Start sub-MCP pods as soon as a provider is enabled instead of on first use. */
         warmOnEnable: z.boolean().default(false),
+      })
+      .strict()
+      .prefault({}),
+    memory: z
+      .object({
+        maxNotes: z.number().int().min(1).default(10_000),
+        maxSavesPerPrincipalPerHour: z.number().int().min(1).default(60),
       })
       .strict()
       .prefault({}),
@@ -124,6 +146,7 @@ export type Config = z.infer<typeof configSchema>;
 export type ProviderConfig = z.infer<typeof providerSchema>;
 export type K8sSpec = z.infer<typeof k8sSpec>;
 export type RemoteSpec = z.infer<typeof remoteSpec>;
+export type ToolPolicy = z.infer<typeof toolPolicy>;
 
 export interface LoadedConfig {
   config: Config;

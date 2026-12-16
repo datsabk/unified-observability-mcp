@@ -21,8 +21,9 @@ interface Session {
 }
 
 export interface SessionOptions {
-  createServer: () => McpServer;
+  createServer: (principal: Principal) => McpServer;
   maxSessions: number;
+  maxSessionsPerPrincipal: number;
   idleTimeoutMs: number;
   log: Logger;
   now?: () => number;
@@ -63,15 +64,16 @@ export class SessionManager {
       return rpcError(res, 400, -32000, "Bad Request: missing mcp-session-id header (only an initialize request may start a session)");
     }
 
-    if (this.sessions.size >= this.opts.maxSessions) {
+    const mine = () => [...this.sessions.values()].filter((s) => s.principalId === principal.id).length;
+    if (this.sessions.size >= this.opts.maxSessions || mine() >= this.opts.maxSessionsPerPrincipal) {
       await this.sweep();
-      if (this.sessions.size >= this.opts.maxSessions) {
+      if (this.sessions.size >= this.opts.maxSessions || mine() >= this.opts.maxSessionsPerPrincipal) {
         res.setHeader("Retry-After", "30");
-        return rpcError(res, 503, -32000, "Too many active sessions; retry later");
+        return rpcError(res, 503, -32000, "Too many active sessions; close unused sessions or retry later");
       }
     }
 
-    const server = this.opts.createServer();
+    const server = this.opts.createServer(principal);
     const transport: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (id) => {

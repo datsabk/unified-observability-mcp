@@ -35,7 +35,7 @@ project, make a change and get it merged.
    export MCP_AUTH_TOKENS=$(npm run -s token)
    npm run dev
    ```
-4. For `k8s-pod` providers, use a local kind cluster. That is the same path CI's end-to-end job takes:
+4. For `k8s-pod` providers, use a local kind cluster:
    ```bash
    docker build -t uomcp:dev . && kind load docker-image uomcp:dev
    helm install uomcp charts/unified-observability-mcp -n observability-mcp --create-namespace \
@@ -56,7 +56,7 @@ project, make a change and get it merged.
    | `test/*.test.ts` | Unit and HTTP-level tests. HTTP requests are injected with `light-my-request`, so no sockets are needed. |
    | `test/helpers/fake-kube.ts` | An in-memory Kubernetes API for lifecycle and registry tests. |
    | `test/helpers/mcp-http.ts` | MCP JSON-RPC helpers. |
-   | `test/socket.test.ts` | Real-socket tests. They skip themselves where listening isn't permitted, and always run in CI. |
+   | `test/socket.test.ts` | Real-socket tests. They skip themselves where listening isn't permitted. |
 
 3. Before pushing, run:
    ```bash
@@ -110,21 +110,19 @@ New vendors should need only a declarative entry in `config.yaml`, copied to
 
 - Open the PR against `datsabk/unified-observability-mcp:main`, and describe what changed, why, and how you
   tested it.
-- CI must pass: tests on Node 22 and 24, `npm audit`, chart lint and kubeconform, the manifest and catalog drift
-  checks, and the kind end-to-end test.
+- Include in the PR what you ran: `npm run typecheck && npm test && npm run build`, `npm audit --omit=dev`,
+  `helm lint charts/unified-observability-mcp`, `node scripts/check-manifests.mjs`, and, for lifecycle, RBAC or
+  chart changes, `./scripts/e2e-smoke.sh` against a kind cluster.
 - Link the issue it resolves (e.g. `Fixes #12`). History may be squashed on merge.
 
 ## Releases (maintainers)
 
 1. Bump `version` in `package.json` and both `version` and `appVersion` in
    `charts/unified-observability-mcp/Chart.yaml`.
-2. Update the `ghcr.io/datsabk/unified-observability-mcp:<version>` default in `config.yaml` and the chart
-   catalog, then re-run `scripts/render-manifests.sh`.
-3. Merge, then tag `v<version>`. The release workflow publishes:
-   - the multi-arch image, with SBOM and provenance;
-   - the chart, to `oci://ghcr.io/datsabk/charts`;
-   - a GitHub release.
-4. On the first release only, set the GHCR package visibility to public.
+2. Update the default orchestrator image tag in `config.yaml` and `charts/unified-observability-mcp/files/catalog.yaml`,
+   then re-run `scripts/render-manifests.sh`.
+3. Merge, build and push the image (`docker build -t <registry>/unified-observability-mcp:<version> .`),
+   then tag `v<version>`.
 
 ## License of contributions
 

@@ -10,9 +10,8 @@ const canon = (v) =>
 const docs = (text) => yaml.loadAll(text).filter(Boolean).map(canon);
 const id = (d) => `${d.kind}/${d.metadata?.name}`;
 
-const annotate = (title, msg) => {
+const report = (_title, msg) => {
   console.error(msg);
-  if (process.env.GITHUB_ACTIONS) console.log(`::error title=${title}::${msg.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A")}`);
 };
 
 const committed = docs(fs.readFileSync("k8s/deploy.yaml", "utf-8"));
@@ -20,7 +19,7 @@ let rendered;
 try {
   rendered = execFileSync("bash", ["scripts/render-manifests.sh", "--stdout"], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] });
 } catch (err) {
-  annotate("helm template failed", `scripts/render-manifests.sh failed:\n${String(err.stderr ?? err.message).slice(0, 3000)}`);
+  report("helm template failed", `scripts/render-manifests.sh failed:\n${String(err.stderr ?? err.message).slice(0, 3000)}`);
   process.exit(1);
 }
 const fresh = docs(rendered);
@@ -36,7 +35,7 @@ for (const d of fresh) {
 for (const extra of byId.keys()) problems.push(`not produced by the chart anymore: ${extra}`);
 
 if (problems.length) {
-  annotate("manifest drift", `k8s/deploy.yaml is out of date - run scripts/render-manifests.sh\n${problems.join("\n")}`);
+  report("manifest drift", `k8s/deploy.yaml is out of date - run scripts/render-manifests.sh\n${problems.join("\n")}`);
   process.exit(1);
 }
 console.log(`k8s/deploy.yaml is up to date (${fresh.length} documents)`);

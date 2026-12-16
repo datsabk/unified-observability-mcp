@@ -1,7 +1,7 @@
 /**
  * End-to-end tests over real sockets with the real Streamable HTTP client/server transports.
  * They are skipped automatically where the environment forbids listening on a port (some
- * developer sandboxes); CI always runs them.
+ * developer sandboxes).
  */
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";

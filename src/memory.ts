@@ -18,9 +18,12 @@ export interface NoteInput {
   rootCause: string;
   resolution: string;
   tags: string[];
+  /** Fingerprint of the token that saved the note. */
+  author?: string;
 }
 
 export interface IncidentNote extends NoteInput {
+  author: string;
   id: string;
   timestamp: string;
   /** File name relative to the memory directory. */
@@ -35,10 +38,10 @@ const SECTIONS = [
 
 const MAX_LIMIT = 20;
 const MAX_TERMS = 32;
-// bm25 weights, in column order: id, timestamp, file, service, title, symptoms, root_cause, resolution, tags
-const BM25_WEIGHTS = "0, 0, 0, 2.0, 5.0, 3.0, 2.0, 1.0, 4.0";
+// bm25 weights, in column order: id, timestamp, file, author, service, title, symptoms, root_cause, resolution, tags
+const BM25_WEIGHTS = "0, 0, 0, 0, 2.0, 5.0, 3.0, 2.0, 1.0, 4.0";
 
-type Row = Record<"id" | "timestamp" | "file" | "service" | "title" | "symptoms" | "root_cause" | "resolution" | "tags", string>;
+type Row = Record<"id" | "timestamp" | "file" | "author" | "service" | "title" | "symptoms" | "root_cause" | "resolution" | "tags", string>;
 
 export class IncidentMemoryStore {
   private readonly db: Database.Database;
@@ -54,7 +57,7 @@ export class IncidentMemoryStore {
     this.db.exec(`
       DROP TABLE IF EXISTS incident_notes;
       CREATE VIRTUAL TABLE incident_notes USING fts5(
-        id UNINDEXED, timestamp UNINDEXED, file UNINDEXED,
+        id UNINDEXED, timestamp UNINDEXED, file UNINDEXED, author UNINDEXED,
         service, title, symptoms, root_cause, resolution, tags,
         tokenize = 'unicode61 remove_diacritics 2'
       );
@@ -87,6 +90,7 @@ export class IncidentMemoryStore {
     const file = `${id}-${slugify(input.service) || "service"}.md`;
     const note: IncidentNote = {
       ...input,
+      author: input.author ?? "",
       title: singleLine(input.title),
       tags: normalizeTags(input.tags),
       id,
@@ -114,7 +118,7 @@ export class IncidentMemoryStore {
       params.push(`%${service.trim().replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
     }
     const order = match ? `bm25(incident_notes, ${BM25_WEIGHTS})` : "timestamp DESC, rowid DESC";
-    const sql = `SELECT id, timestamp, file, service, title, symptoms, root_cause, resolution, tags
+    const sql = `SELECT id, timestamp, file, author, service, title, symptoms, root_cause, resolution, tags
                  FROM incident_notes ${where ? `WHERE ${where}` : ""} ORDER BY ${order} LIMIT ?`;
     params.push(lim);
     return (this.db.prepare(sql).all(...params) as Row[]).map(fromRow);
@@ -131,10 +135,10 @@ export class IncidentMemoryStore {
   private insert(n: IncidentNote): void {
     this.db
       .prepare(
-        `INSERT INTO incident_notes (id, timestamp, file, service, title, symptoms, root_cause, resolution, tags)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO incident_notes (id, timestamp, file, author, service, title, symptoms, root_cause, resolution, tags)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(n.id, n.timestamp, n.file, n.service, n.title, n.symptoms, n.rootCause, n.resolution, n.tags.join("\n"));
+      .run(n.id, n.timestamp, n.file, n.author, n.service, n.title, n.symptoms, n.rootCause, n.resolution, n.tags.join("\n"));
   }
 }
 
@@ -151,7 +155,7 @@ export function toFtsQuery(query: string): string {
 
 function renderNote(n: IncidentNote): string {
   const frontmatter = yaml.dump(
-    { id: n.id, timestamp: n.timestamp, service: n.service, tags: n.tags },
+    { id: n.id, timestamp: n.timestamp, service: n.service, tags: n.tags, ...(n.author ? { author: n.author } : {}) },
     { schema: yaml.CORE_SCHEMA, lineWidth: -1 },
   );
   const sections = SECTIONS.map(([key, heading]) => `## ${heading}\n${escapeHeadings(n[key])}\n`);
@@ -178,6 +182,7 @@ function parseNote(file: string, raw: string): IncidentNote {
     id: typeof m.id === "string" && m.id ? m.id : path.basename(file, ".md"),
     timestamp: typeof m.timestamp === "string" ? m.timestamp : "",
     file,
+    author: typeof m.author === "string" ? m.author : "",
     service: m.service,
     title,
     symptoms: section("Symptoms"),
@@ -192,6 +197,7 @@ function fromRow(r: Row): IncidentNote {
     id: r.id,
     timestamp: r.timestamp,
     file: r.file,
+    author: r.author,
     service: r.service,
     title: r.title,
     symptoms: r.symptoms,
