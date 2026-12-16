@@ -1,57 +1,180 @@
-namespace: observability-mcp
-idleTimeoutSeconds: 1800 # Scale K8s sub-MCP pods to 0 after 30 mins of inactivity
-memoryDir: /data/memory
+# Unified Observability MCP - configuration and provider catalog.
+#
+# Every string value may reference environment variables:
+#   ${VAR}            required: if unset, the provider that uses it is reported as misconfigured
+#   ${VAR:-default}   optional, with a default
+#   $${VAR}           a literal "${VAR}"
+# Values are substituted after the YAML is parsed, so secrets can never change the structure.
+# Unknown keys are rejected at startup.
+#
+# Providers are disabled by default. Enable them here (or with Helm values), or at runtime with
+#   POST /api/providers/<id>/enable   (admin token; the choice is persisted on the data volume)
+
+server:
+  host: 0.0.0.0
+  port: 3000
+  # Browser origins allowed to call /mcp. Requests carrying any other Origin header get 403.
+  allowedOrigins: []
+  maxSessions: 100
+  sessionIdleTimeoutSeconds: 3600
+  maxRequestBodyBytes: 1048576
+
+auth:
+  # bearer: clients send "Authorization: Bearer <token>" (tokens from MCP_AUTH_TOKENS / MCP_ADMIN_TOKENS).
+  # none:   no authentication - only allowed when server.host is a loopback address.
+  mode: bearer
+
+# Incident memory (<dataDir>/memory) and provider state (<dataDir>/state). Use a persistent volume.
+dataDir: ./data
+
+kubernetes:
+  # Only used when running outside a cluster; in-cluster the orchestrator's own namespace is used.
+  # namespace: observability-mcp
+  idleTimeoutSeconds: 1800       # scale k8s-pod sub-MCPs to zero after 30 minutes without calls
+  reaperIntervalSeconds: 60
+  wakeTimeoutSeconds: 25         # after this, a call returns a "retry in ~10s" hint instead of blocking
+  warmOnEnable: false            # true: start the pod when the provider is enabled, not on first use
+
+toolCallTimeoutSeconds: 120
+maxToolOutputChars: 100000
+
+# Preferred backends per signal (most preferred first). list_active_providers(signal=...) uses this order.
+routing:
+  logs: [grafana, signoz, datadog]
+  metrics: [prometheus, grafana, signoz, datadog]
+  traces: [grafana, signoz, datadog]
+  errors: [sentry, sentry-selfhosted]
 
 providers:
-  datadog:
-    name: Datadog
-    driver: remote-http
-    enabled: true
-    signals: ["logs", "metrics", "traces", "apm"]
-    remote:
-      url: "https://mcp.datadoghq.com"
-      headers:
-        Authorization: "Bearer ${DD_API_TOKEN}"
+  # --- Self-hosted sub-MCPs, run on demand as pods in the orchestrator's namespace -----------------
 
   grafana:
     name: Grafana (Mimir / Loki / Tempo)
+    description: Dashboards, PromQL, LogQL and TraceQL queries through Grafana data sources.
     driver: k8s-pod
-    enabled: true
-    signals: ["metrics", "logs", "traces", "dashboards"]
+    enabled: false
+    signals: [metrics, logs, traces, dashboards, alerts]
     k8s:
-      image: "grafana/mcp-grafana:latest"
+      # https://github.com/grafana/mcp-grafana
+      image: grafana/mcp-grafana:2.7.0
       port: 8000
-      mcpPath: "/mcp"
-      args: ["--transport", "streamable-http", "--address", "0.0.0.0:8000"]
+      mcpPath: /mcp
+      args:
+        - --transport=streamable-http
+        - --address=0.0.0.0:8000
+        # mcp-grafana validates the Host header; allow the in-cluster service name.
+        - --allowed-hosts=$(UOMCP_SERVICE_HOST)
+        # Read-only: removes every tool that can modify Grafana.
+        - --disable-write
       env:
         GRAFANA_URL: "${GRAFANA_URL}"
       secrets:
-        GRAFANA_SERVICE_ACCOUNT_TOKEN: "${GRAFANA_TOKEN}"
+        GRAFANA_SERVICE_ACCOUNT_TOKEN: "${GRAFANA_SERVICE_ACCOUNT_TOKEN}"
 
   signoz:
     name: SigNoz
+    description: Logs, metrics, traces, dashboards and alerts in SigNoz.
     driver: k8s-pod
     enabled: false
-    signals: ["logs", "metrics", "traces"]
+    signals: [logs, metrics, traces, alerts]
     k8s:
-      image: "signoz/signoz-mcp-server:latest"
+      # https://github.com/SigNoz/signoz-mcp-server
+      image: signoz/signoz-mcp-server:v1.2.0
       port: 8000
-      mcpPath: "/mcp"
+      mcpPath: /mcp
       env:
-        TRANSPORT_MODE: "http"
+        TRANSPORT_MODE: http
+        MCP_SERVER_PORT: "8000"
         SIGNOZ_URL: "${SIGNOZ_URL}"
       secrets:
         SIGNOZ_API_KEY: "${SIGNOZ_API_KEY}"
 
   prometheus:
     name: Prometheus
+    description: PromQL instant and range queries, series and target metadata.
     driver: k8s-pod
     enabled: false
-    signals: ["metrics"]
+    signals: [metrics]
     k8s:
-      image: "ghcr.io/prometheus/prometheus-mcp:latest"
+      # https://github.com/pab1it0/prometheus-mcp-server
+      image: ghcr.io/pab1it0/prometheus-mcp-server:1.6.2
       port: 8080
-      mcpPath: "/mcp"
-      args: ["--transport", "http", "--port", "8080"]
+      mcpPath: /mcp
       env:
         PROMETHEUS_URL: "${PROMETHEUS_URL}"
+        PROMETHEUS_MCP_SERVER_TRANSPORT: http
+        PROMETHEUS_MCP_BIND_HOST: 0.0.0.0
+        PROMETHEUS_MCP_BIND_PORT: "8080"
+      readinessPath: /health
+
+  sentry-selfhosted:
+    name: Sentry (self-hosted, stdio via bridge)
+    description: Issues, events and releases from a self-hosted Sentry.
+    driver: k8s-pod
+    enabled: false
+    signals: [errors]
+    k8s:
+      # @sentry/mcp-server only speaks stdio, so it runs behind the bundled stdio-to-HTTP bridge.
+      # npx downloads the pinned package on each cold start (needs registry egress); for faster,
+      # offline starts build an image FROM this one with the package pre-installed.
+      image: "${UOMCP_SELF_IMAGE:-ghcr.io/datsabk/unified-observability-mcp:0.2.0}"
+      command: [node, dist/bridge.js]
+      args: [--port, "8000", --, npx, -y, "@sentry/mcp-server@4.7.0"]
+      port: 8000
+      mcpPath: /mcp
+      readinessPath: /healthz
+      runAsNonRoot: true
+      runAsUser: 1000
+      env:
+        SENTRY_HOST: "${SENTRY_HOST}"
+        HOME: /tmp
+        npm_config_cache: /tmp/.npm
+      secrets:
+        SENTRY_AUTH_TOKEN: "${SENTRY_AUTH_TOKEN}"
+
+  demo:
+    name: Demo (bundled, no credentials)
+    description: Echo and synthetic logs, for verifying an installation end to end.
+    driver: k8s-pod
+    enabled: false
+    signals: [demo, logs]
+    k8s:
+      image: "${UOMCP_SELF_IMAGE:-ghcr.io/datsabk/unified-observability-mcp:0.2.0}"
+      command: [node, dist/bridge.js]
+      args: [--port, "8000", --, node, dist/demo-server.js]
+      port: 8000
+      mcpPath: /mcp
+      readinessPath: /healthz
+      runAsNonRoot: true
+      runAsUser: 1000
+      readOnlyRootFilesystem: true
+      resources:
+        requests: { cpu: 10m, memory: 48Mi }
+        limits: { cpu: 200m, memory: 128Mi }
+
+  # --- Vendor-hosted remote MCP endpoints ---------------------------------------------------------
+
+  sentry:
+    name: Sentry (SaaS)
+    description: Issues, events, traces and releases from sentry.io.
+    driver: remote-http
+    enabled: false
+    signals: [errors, traces]
+    remote:
+      # https://github.com/getsentry/sentry-mcp - "Sentry-Bearer" passes a Sentry user auth token.
+      url: https://mcp.sentry.dev/mcp
+      headers:
+        Authorization: "Sentry-Bearer ${SENTRY_ACCESS_TOKEN}"
+
+  datadog:
+    name: Datadog
+    description: Logs, metrics, traces and APM in Datadog.
+    driver: remote-http
+    enabled: false
+    signals: [logs, metrics, traces, apm]
+    remote:
+      # UNVERIFIED: confirm the endpoint path and auth headers for your Datadog site in Datadog's
+      # MCP server documentation before enabling.
+      url: https://mcp.datadoghq.com/mcp
+      headers:
+        Authorization: "Bearer ${DD_API_TOKEN}"

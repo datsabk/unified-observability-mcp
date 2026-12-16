@@ -37,7 +37,8 @@ declare module "express-serve-static-core" {
 
 function readList(env: NodeJS.ProcessEnv, name: string): string[] {
   const file = env[`${name}_FILE`];
-  const raw = file ? fs.readFileSync(file, "utf-8") : (env[name] ?? "");
+  // A missing *_FILE (e.g. an optional Secret key that is not set) means "no tokens of this kind".
+  const raw = file ? (fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : "") : (env[name] ?? "");
   const tokens = raw.split(/[,\n\r]+/).map((t) => t.trim()).filter(Boolean);
   for (const t of tokens) {
     if (t.length < MIN_TOKEN_LENGTH) {

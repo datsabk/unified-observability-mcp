@@ -57,3 +57,17 @@ describe("stdio-to-HTTP bridge", () => {
     assert.equal((await http(bridge.app, { method: "GET", url: "/healthz" })).status, 200);
   });
 });
+
+describe("bundled demo server", () => {
+  test("serves echo and sample_logs over stdio", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
+    const client = new Client({ name: "t", version: "1" });
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: ["--import", "tsx", fileURLToPath(new URL("../src/demo-server.ts", import.meta.url))] }));
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.map((t) => t.name).sort(), ["echo", "sample_logs"]);
+    const res = (await client.callTool({ name: "sample_logs", arguments: { service: "cart" } })) as { content: Array<{ text: string }> };
+    assert.match(res.content[0]!.text, /service=cart/);
+    await client.close();
+  });
+});

@@ -1,6 +1,12 @@
 node_modules/
 dist/
-*.sqlite
-.env
-config.local.yaml
 data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env
+.env.*
+config.local.yaml
+/rendered.yaml
+/kubeconform
+*.tgz

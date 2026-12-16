@@ -1,0 +1,17 @@
+apiVersion: v2
+name: unified-observability-mcp
+description: One MCP endpoint over many observability backends, with on-demand scale-to-zero sub-MCP pods and persistent incident memory.
+type: application
+version: 0.2.0
+appVersion: "0.2.0"
+license: GPL-3.0-only
+home: https://github.com/datsabk/unified-observability-mcp
+sources:
+  - https://github.com/datsabk/unified-observability-mcp
+keywords: [mcp, model-context-protocol, observability, sre, grafana, prometheus, signoz, sentry]
+maintainers:
+  - name: Abhishek Kothari
+    url: https://github.com/datsabk
+annotations:
+  artifacthub.io/license: GPL-3.0-only
+  artifacthub.io/prerelease: "true"

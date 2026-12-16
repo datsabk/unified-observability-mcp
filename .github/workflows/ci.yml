@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+  chart:
+    name: Helm chart and manifests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - name: Catalog bundled in the chart matches config.yaml
+        run: diff -u config.yaml charts/unified-observability-mcp/files/catalog.yaml
+      - run: helm lint charts/unified-observability-mcp
+      - name: k8s/deploy.yaml is up to date
+        run: ./scripts/render-manifests.sh && git diff --exit-code k8s/deploy.yaml
+      - name: Validate manifests against Kubernetes schemas
+        env:
+          KUBECONFORM_VERSION: v0.8.0
+        run: |
+          curl -fsSL "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" | tar xz kubeconform
+          helm template uomcp charts/unified-observability-mcp -n observability-mcp --set providers.demo.enabled=true > rendered.yaml
+          ./kubeconform -strict -summary rendered.yaml k8s/deploy.yaml
+
+  e2e:
+    name: End-to-end on kind
+    runs-on: ubuntu-latest
+    needs: [test, chart]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build image
+        run: docker build -t uomcp:ci .
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          cluster_name: uomcp
+      - name: Load image into kind
+        run: kind load docker-image uomcp:ci --name uomcp
+      - name: Install chart
+        run: |
+          helm install uomcp charts/unified-observability-mcp \
+            --namespace observability-mcp --create-namespace \
+            --set image.repository=uomcp --set image.tag=ci --set image.pullPolicy=Never \
+            --set providers.demo.enabled=true \
+            --set config.kubernetes.idleTimeoutSeconds=60 \
+            --set config.kubernetes.reaperIntervalSeconds=5 \
+            --wait --timeout 3m
+          helm test uomcp -n observability-mcp --logs
+      - name: Smoke test
+        run: ./scripts/e2e-smoke.sh
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl -n observability-mcp get all,networkpolicy,role,rolebinding,secret,configmap -o wide || true
+          kubectl -n observability-mcp describe pods || true
+          kubectl -n observability-mcp logs deploy/uomcp-unified-observability-mcp --tail=300 || true
+          kubectl -n observability-mcp logs deploy/submcp-demo --tail=100 || true
+          kubectl -n observability-mcp get events --sort-by=.lastTimestamp | tail -50 || true

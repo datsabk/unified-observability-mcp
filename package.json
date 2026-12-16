@@ -17,13 +17,15 @@
     "node": ">=22"
   },
   "bin": {
-    "uomcp-bridge": "dist/bridge.js"
+    "unified-observability-mcp": "dist/index.js",
+    "uomcp-bridge": "dist/bridge.js",
+    "uomcp-demo-server": "dist/demo-server.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.test.json --noEmit",
     "start": "node dist/index.js",
-    "dev": "tsx src/index.ts",
+    "dev": "node --import tsx --watch src/index.ts",
     "test": "node --import tsx --test --test-reporter=spec \"test/**/*.test.ts\"",
     "token": "node -e \"console.log(require('node:crypto').randomBytes(32).toString('base64url'))\""
   },
@@ -43,5 +45,10 @@
     "light-my-request": "^6.8.1",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3"
+  },
+  "allowScripts": {
+    "better-sqlite3": true,
+    "esbuild": true,
+    "fsevents": false
   }
 }
