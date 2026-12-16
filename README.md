@@ -92,7 +92,7 @@ its client session is dropped; the next call wakes it again transparently.
 |------|--------------|
 | `list_active_providers` | Enabled providers, their signals and live status (`asleep`, `starting`, `ready`, `remote`, …). Optional `signal` filter returns them in routing-preference order, with the best one marked `preferred`. |
 | `discover_provider_tools` | Tool names and input schemas for one provider (starts its pod if needed). |
-| `invoke_provider_tool` | Calls one provider tool. Output is wrapped in `<untrusted-data>` tags and capped at `maxToolOutputChars`. |
+| `invoke_provider_tool` | Calls one provider tool, subject to the provider's [tool policy](#restrict-what-agents-can-call). Output is wrapped in untrusted-data tags with a random name per response, and capped at `maxToolOutputChars`. |
 | `search_incident_memory` | bm25-ranked search over past incident notes, with an optional `service` filter. |
 | `save_incident_note` | Saves a structured root-cause note (Markdown with YAML frontmatter). |
 
@@ -194,6 +194,26 @@ providers:
 For `k8s-pod` providers, the chart's Role allows exactly `submcp-<id>` objects for the ids in your values.
 So add new ones with `helm upgrade`, not only through the API.
 
+### Restrict what agents can call
+
+By default, every tool a provider offers can be discovered and called by any client token. Narrow that per
+provider. The policy is enforced in both `discover_provider_tools` and `invoke_provider_tool`:
+
+```yaml
+providers:
+  signoz:
+    tools:
+      readOnly: true                # only tools the server annotates with readOnlyHint: true
+  sentry:
+    tools:
+      allow: ["search_*", "get_*", "find_*"]   # "*" wildcards
+      deny: ["*_delete", "update_*"]
+```
+
+`readOnly` relies on the vendor server annotating its tools. If a provider shows no tools with `readOnly: true`,
+its server doesn't annotate them; use `allow` with explicit names instead. Read-only vendor credentials are
+still the strongest control.
+
 ### stdio-only MCP servers
 
 Servers that only speak stdio run behind the bundled bridge, which is in the same image:
@@ -239,6 +259,13 @@ Sub-MCP pods get:
 - **Resources:** requests of 50m CPU / 128Mi, limits of 500m / 512Mi (both overridable).
 - **`UOMCP_SERVICE_HOST`:** an env var holding their own service host. Servers that check the `Host` header
   (like mcp-grafana) can allow-list it with `--allowed-hosts=$(UOMCP_SERVICE_HOST)`.
+- **`UOMCP_PROVIDER_TOKEN`:** a token unique to the provider, from its own Secret. The orchestrator sends it as
+  `Authorization: Bearer` on every call. The bundled bridge enforces it, and Grafana enforces it through
+  `MCP_GRAFANA_SERVER_TOKEN: "$(UOMCP_PROVIDER_TOKEN)"`. Other vendor servers that support caller auth can
+  reference it the same way. Tokens are derived from `UOMCP_PROVIDER_TOKEN_KEY`. If that key isn't set, a random
+  key is used, and sub-MCP pods restart with new tokens whenever the orchestrator restarts.
+- **Egress limits:** a NetworkPolicy (`networkPolicy.subMcpEgress`) allows DNS, in-cluster pods and the
+  internet, but blocks link-local addresses such as the cloud metadata endpoint `169.254.169.254`.
 
 ---
 
@@ -253,6 +280,7 @@ never change the config's structure.
 | `server.host` / `server.port` | `0.0.0.0` / `3000` | Listen address. The `HOST` and `PORT` env vars override them. |
 | `server.allowedOrigins` | `[]` | Browser `Origin`s allowed on `/mcp`. Any other `Origin` gets `403`, which protects against DNS rebinding. |
 | `server.maxSessions` | `100` | Concurrent MCP sessions. Above this, requests get `503` with `Retry-After`. |
+| `server.maxSessionsPerPrincipal` | `20` | Concurrent sessions per token, so one client can't lock out the rest. |
 | `server.sessionIdleTimeoutSeconds` | `3600` | Idle MCP sessions are closed after this. |
 | `server.maxRequestBodyBytes` | `1048576` | Body limit for `/mcp`. |
 | `auth.mode` | `bearer` | `none` is only accepted when `server.host` is loopback. |
@@ -263,8 +291,10 @@ never change the config's structure.
 | `kubernetes.warmOnEnable` | `false` | Start pods when a provider is enabled instead of on first use. |
 | `toolCallTimeoutSeconds` | `120` | Per-request timeout for sub-MCP calls. It resets on progress notifications. |
 | `maxToolOutputChars` | `100000` | Output budget per tool result, to protect the context window. |
+| `memory.maxNotes` | `10000` | Total incident notes. Beyond this, saving fails until notes are pruned. |
+| `memory.maxSavesPerPrincipalPerHour` | `60` | Rate limit on `save_incident_note` per token. |
 | `routing.<signal>` | see file | Preferred providers per signal. |
-| `providers.<id>` | see catalog | `name`, `driver`, `enabled`, `signals`, `description`, and `k8s` or `remote`. |
+| `providers.<id>` | see catalog | `name`, `driver`, `enabled`, `signals`, `description`, `tools` (policy), and `k8s` or `remote`. |
 
 | Environment variable | Purpose |
 |----------------------|---------|
@@ -274,6 +304,7 @@ never change the config's structure.
 | `LOG_LEVEL` | `debug`, `info`, `warn` or `error`. Logs are JSON lines with secrets redacted. |
 | `POD_NAMESPACE` | Namespace for sub-MCPs when running in-cluster. Set by the chart. |
 | `UOMCP_SELF_IMAGE` | The orchestrator's own image, used by bridge-based providers. Set by the chart. |
+| `UOMCP_PROVIDER_TOKEN_KEY` / `_FILE` | Key (at least 32 characters) for deriving per-provider sub-MCP tokens. The chart generates one and keeps it. |
 | `KUBECONFIG` | Outside a cluster, the kubeconfig to use for `k8s-pod` providers. |
 
 ### Control plane API (admin token)
@@ -304,18 +335,24 @@ curl -H "Authorization: Bearer $ADMIN_TOKEN" -X POST http://localhost:3000/api/p
 | Who can use the MCP endpoint | Static bearer tokens of at least 32 characters, compared as SHA-256 digests in constant time. Client tokens can use `/mcp`; admin tokens can also use `/api`. The server refuses to start without tokens unless it is bound to loopback with `auth.mode: none`. |
 | Session hijacking | Sessions are bound to the token fingerprint that created them. Using another token, or an unknown id, gives `404`. |
 | Browser attacks / DNS rebinding | `Origin` allow-list, and no CORS. |
-| What the orchestrator can do in Kubernetes | A namespace-scoped Role with `resourceNames` limited to `submcp-<id>`. Deployments and Services: get/create/patch/delete. Secrets: create/patch/delete, never read. All are scoped by name, and there is no pods access. It can't read its own credentials Secret through the API. |
-| Sub-MCP pods | No ServiceAccount token, no privilege escalation, all capabilities dropped, seccomp `RuntimeDefault`, and only reachable from the orchestrator (NetworkPolicy). |
+| What the orchestrator can do in Kubernetes | A namespace-scoped Role with `resourceNames` limited to `submcp-<id>`. Deployments and Services: get/create/patch/delete. Secrets: create/patch/delete, never read. All are scoped by name, and there is no pods access. Patching those Deployments still means controlling their pod template. So install into a **dedicated namespace** that enforces Pod Security `baseline` (`kubectl label namespace observability-mcp pod-security.kubernetes.io/enforce=baseline`); the chart warns at install when it doesn't. That stops even a compromised orchestrator from starting privileged or hostPath pods. |
+| Sub-MCP pods | No ServiceAccount token, no privilege escalation, all capabilities dropped, seccomp `RuntimeDefault`. Network access: ingress only from the orchestrator; egress blocks link-local addresses, including cloud metadata. Each pod requires its own provider token: the bridge and Grafana enforce it, so callers that get past the NetworkPolicy are still rejected. |
+| What agents can call | Per-provider tool policies (`tools.readOnly` / `allow` / `deny`). `invoke_provider_tool` is annotated `destructiveHint: true` so clients ask before calling it. |
+| Abuse by one client | Per-token session cap, a rate limit on saving notes, a total note cap, and capped tool-list pagination. Notes record the token fingerprint that wrote them. |
 | Orchestrator pod | Runs as UID 1000, read-only root filesystem, all capabilities dropped, seccomp, single replica with the `Recreate` strategy. |
 | Credentials | Supplied through Kubernetes Secrets as env vars and copied into each provider's own Secret. Never written to config files, `/api` responses, or logs; log fields with sensitive-looking names are redacted. |
-| Prompt injection from logs and errors | Every sub-MCP output (results, tool descriptions, error text) and every incident note is wrapped in `<untrusted-data>` with a notice. Look-alike delimiters inside the payload are neutralised, and output is size-capped. Grafana runs with `--disable-write`. Use read-only vendor tokens. |
+| Prompt injection from logs and errors | Every sub-MCP output and every incident note is wrapped in delimiters, with a notice. That covers results, resource links, embedded resources, tool descriptions and error text. The tag name is random per response, so injected text can't close it. Payloads are NFKC-normalised, invisible characters are stripped, and look-alike tags are neutralised. Output is size-capped, and Kubernetes errors are never returned to clients. Grafana runs with `--disable-write`. Use read-only vendor tokens. |
 | Supply chain | Lockfile with `npm ci`, install scripts allowed only for `better-sqlite3` and `esbuild`, pinned vendor image tags, and `npm audit --omit=dev` clean at release time. |
 
 Not covered yet:
 
 - TLS termination. Use an Ingress with TLS, or port-forward.
 - OAuth 2.1 for MCP clients. Tokens are static.
-- Per-user audit trails beyond token fingerprints in the logs.
+- Per-user audit trails beyond token fingerprints in the logs and notes.
+- Vendor sub-MCP images (Grafana, SigNoz, Prometheus) may run as root. Their UIDs aren't verified, so
+  `runAsNonRoot` is left off. Set `runAsNonRoot: true` and `runAsUser` per provider once you've checked the image.
+- Vendor images are pinned by tag, not digest. `sentry-selfhosted` fetches its npm package at every cold
+  start; build an image with it pre-installed for production.
 
 To report a vulnerability, see [CONTRIBUTING.md](CONTRIBUTING.md#before-you-start).
 
@@ -352,7 +389,8 @@ orchestrator.
 kubectl apply -f k8s/deploy.yaml   # creates the namespace first
 kubectl -n observability-mcp create secret generic uomcp-auth \
   --from-literal=mcp-tokens="$(openssl rand -base64 36)" \
-  --from-literal=admin-tokens="$(openssl rand -base64 36)"
+  --from-literal=admin-tokens="$(openssl rand -base64 36)" \
+  --from-literal=provider-token-key="$(openssl rand -base64 36)"
 kubectl -n observability-mcp create secret generic uomcp-credentials \
   --from-literal=GRAFANA_SERVICE_ACCOUNT_TOKEN=glsa_xxx        # only what your providers need
 kubectl -n observability-mcp rollout restart deploy/uomcp

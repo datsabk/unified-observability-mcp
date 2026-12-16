@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import express, { type Express, type Request, type Response } from "express";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -19,8 +19,8 @@ import { errorMessage, type Logger } from "./log.js";
  * verbatim in both directions, progress notifications are routed back to the request that asked
  * for them, and the child is killed when the session ends.
  *
- * The bridge has no authentication of its own: it is meant to be reachable only by the
- * orchestrator (ClusterIP Service + NetworkPolicy).
+ * Only the orchestrator should reach it (ClusterIP Service + NetworkPolicy); in addition, when
+ * UOMCP_PROVIDER_TOKEN is set, every /mcp request must carry it as a bearer token.
  */
 
 export interface BridgeOptions {
@@ -31,6 +31,8 @@ export interface BridgeOptions {
   cwd?: string;
   maxSessions: number;
   idleTimeoutMs?: number;
+  /** If set, /mcp requires "Authorization: Bearer <authToken>" (the provider token from the orchestrator). */
+  authToken?: string;
   log: Logger;
 }
 
@@ -62,7 +64,18 @@ export function createBridgeApp(opts: BridgeOptions): Bridge {
     res.json({ status: "ok", sessions: sessions.size });
   });
 
+  const expected = opts.authToken ? createHash("sha256").update(opts.authToken).digest() : undefined;
+  const authorised = (req: Request) => {
+    if (!expected) return true;
+    const m = /^Bearer[ \t]+(\S+)$/i.exec(req.headers.authorization ?? "");
+    return Boolean(m && timingSafeEqual(createHash("sha256").update(m[1]!).digest(), expected));
+  };
+
   app.all("/mcp", express.json({ limit: "4mb" }), async (req: Request, res: Response) => {
+    if (!authorised(req)) {
+      res.setHeader("WWW-Authenticate", "Bearer");
+      return rpcError(res, 401, "Unauthorized");
+    }
     const header = req.headers["mcp-session-id"];
     const sessionId = Array.isArray(header) ? header[0] : header;
     if (sessionId) {

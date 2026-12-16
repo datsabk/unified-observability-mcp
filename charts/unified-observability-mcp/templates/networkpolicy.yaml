@@ -37,10 +37,33 @@ spec:
     matchLabels:
       app.kubernetes.io/part-of: unified-observability-mcp
       app.kubernetes.io/component: sub-mcp
-  policyTypes: [Ingress]
+  {{- $egress := .Values.networkPolicy.subMcpEgress }}
+  policyTypes: [Ingress{{ if $egress.enabled }}, Egress{{ end }}]
   ingress:
     - from:
         - podSelector:
             matchLabels:
               {{- include "uomcp.selectorLabels" . | nindent 14 }}
+  {{- if $egress.enabled }}
+  egress:
+    # DNS to any resolver (cluster DNS or node-local caches).
+    - ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+    {{- if $egress.allowInCluster }}
+    - to:
+        - namespaceSelector: {}
+    {{- end }}
+    {{- if $egress.allowInternet }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            {{- with $egress.exceptCIDRs }}
+            except: {{ toJson . }}
+            {{- end }}
+    {{- end }}
+    {{- with $egress.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
 {{- end }}

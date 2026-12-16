@@ -11,6 +11,7 @@ import { SubMcpLifecycle, type LifecycleOptions } from "./lifecycle.js";
 import { createLogger, type Logger } from "./log.js";
 import { IncidentMemoryStore } from "./memory.js";
 import { ProviderRegistry } from "./providers.js";
+import { ProviderTokens, loadProviderTokenKey } from "./provider-tokens.js";
 import { SessionManager } from "./sessions.js";
 import { registerTools } from "./tools.js";
 
@@ -63,6 +64,11 @@ export async function buildOrchestrator(opts: BuildOptions): Promise<Orchestrato
   // Late-bound to break the lifecycle <-> connections <-> registry cycle.
   let connections!: SubMcpConnections;
   let lifecycle: SubMcpLifecycle | null = null;
+  const tokenKey = loadProviderTokenKey(env);
+  const providerTokens = new ProviderTokens(tokenKey.key);
+  if (kube && !tokenKey.persistent) {
+    log.warn("UOMCP_PROVIDER_TOKEN_KEY not set: using a random key, so running sub-MCP pods are restarted with new tokens after each orchestrator restart");
+  }
   if (kube) {
     lifecycle = new SubMcpLifecycle(kube.api, {
       namespace: kube.namespace,
@@ -74,6 +80,7 @@ export async function buildOrchestrator(opts: BuildOptions): Promise<Orchestrato
         void connections.invalidate(id);
       },
       onError: (msg, fields) => log.error(msg, fields),
+      providerToken: (id) => providerTokens.token(id),
       ...opts.lifecycleOverrides,
     });
   }
@@ -84,6 +91,7 @@ export async function buildOrchestrator(opts: BuildOptions): Promise<Orchestrato
     lifecycle,
     invalidate: (id) => connections.invalidate(id),
     onError: (msg, fields) => log.error(msg, fields),
+    providerTokens,
   });
 
   connections = new SubMcpConnections({

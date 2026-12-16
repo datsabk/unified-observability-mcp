@@ -68,6 +68,8 @@ providers:
         - --disable-write
       env:
         GRAFANA_URL: "${GRAFANA_URL}"
+        # Caller auth: only the orchestrator (which sends this provider's token) may call it.
+        MCP_GRAFANA_SERVER_TOKEN: "$(UOMCP_PROVIDER_TOKEN)"
       secrets:
         GRAFANA_SERVICE_ACCOUNT_TOKEN: "${GRAFANA_SERVICE_ACCOUNT_TOKEN}"
 

@@ -14,5 +14,15 @@ Unified Observability MCP {{ .Chart.AppVersion }} is installed in namespace {{ .
    claude mcp add --transport http unified-observability http://localhost:3000/mcp \
      --header "Authorization: Bearer $MCP_TOKEN"
 
+{{- $ns := lookup "v1" "Namespace" "" .Release.Namespace }}
+{{- if $ns }}
+{{- $enforce := get ($ns.metadata.labels | default dict) "pod-security.kubernetes.io/enforce" | default "" }}
+{{- if not (has $enforce (list "baseline" "restricted")) }}
+
+WARNING: namespace {{ .Release.Namespace }} does not enforce Pod Security "baseline". Use a dedicated namespace and run:
+   kubectl label namespace {{ .Release.Namespace }} pod-security.kubernetes.io/enforce=baseline
+{{- end }}
+{{- end }}
+
 Admin token for the control API (/api/providers): key "admin-tokens" of the same Secret.
 Enabled providers: {{ $cfg := include "uomcp.config" . | fromYaml }}{{ $on := list }}{{ range $id, $p := $cfg.providers }}{{ if $p.enabled }}{{ $on = append $on $id }}{{ end }}{{ end }}{{ if $on }}{{ join ", " $on }}{{ else }}none yet - set providers.<id>.enabled=true and provide credentials{{ end }}.

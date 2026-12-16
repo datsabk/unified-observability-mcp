@@ -71,3 +71,27 @@ describe("bundled demo server", () => {
     await client.close();
   });
 });
+
+describe("bridge authentication", () => {
+  const TOKEN = "t".repeat(43);
+  let secured: Bridge;
+  before(() => {
+    secured = createBridgeApp({ command: process.execPath, args: [fixture], maxSessions: 5, authToken: TOKEN, log: silentLogger });
+  });
+  after(() => secured.closeAll());
+
+  test("rejects callers without the provider token", async () => {
+    assert.equal((await initialize(secured.app)).status, 401);
+    assert.equal((await initialize(secured.app, "w".repeat(43))).status, 401);
+  });
+
+  test("accepts the provider token", async () => {
+    const { status, session } = await initialize(secured.app, TOKEN);
+    assert.equal(status, 200);
+    assert.equal(textOf(await callTool(secured.app, TOKEN, session!, "echo", { text: "ok" })), "echo: ok");
+  });
+
+  test("keeps /healthz open for probes", async () => {
+    assert.equal((await http(secured.app, { method: "GET", url: "/healthz" })).status, 200);
+  });
+});

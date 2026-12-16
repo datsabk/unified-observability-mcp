@@ -71,6 +71,8 @@ spec:
               value: /etc/uomcp/auth/mcp-tokens
             - name: MCP_ADMIN_TOKENS_FILE
               value: /etc/uomcp/auth/admin-tokens
+            - name: UOMCP_PROVIDER_TOKEN_KEY_FILE
+              value: /etc/uomcp/auth/provider-token-key
             {{- range $k, $v := .Values.env }}
             - name: {{ $k }}
               value: {{ $v | toString | quote }}
@@ -124,7 +126,9 @@ spec:
                 path: mcp-tokens
               - key: admin-tokens
                 path: admin-tokens
-            # admin-tokens is optional (no admin API without it).
+              - key: provider-token-key
+                path: provider-token-key
+            # admin-tokens and provider-token-key are optional (no admin API / a random key without them).
             optional: true
         - name: data
           {{- if .Values.persistence.enabled }}

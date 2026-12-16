@@ -7,6 +7,7 @@ import { loadConfigFromString, type LoadedConfig } from "../src/config.js";
 import { SubMcpLifecycle } from "../src/lifecycle.js";
 import { ProviderRegistry, NotFoundError, ProviderConfigError } from "../src/providers.js";
 import { FakeKube } from "./helpers/fake-kube.js";
+import { ProviderTokens } from "../src/provider-tokens.js";
 
 const CATALOG = `
 routing:
@@ -55,6 +56,7 @@ function make(env: Record<string, string> = { GRAFANA_TOKEN: "t0k", DD_API_KEY: 
     stateFile: path.join(dataDir, "state", "providers.json"),
     lifecycle,
     invalidate: async (id) => { invalidated.push(id); },
+    providerTokens: new ProviderTokens(Buffer.from("k".repeat(40))),
   });
   reg.onChange(() => changes++);
   return reg;
@@ -142,6 +144,7 @@ describe("ProviderRegistry", () => {
     await reg.init();
     const ep = await reg.resolve("grafana", { recheck: false });
     assert.equal(ep.url, "http://submcp-grafana.obs.svc.cluster.local:8000/mcp");
+    assert.equal(ep.headers.Authorization, `Bearer ${new ProviderTokens(Buffer.from("k".repeat(40))).token("grafana")}`);
     assert.equal(kube.deployments.get("submcp-grafana")?.readyReplicas, 1);
   });
 

@@ -33,11 +33,12 @@ function main(): void {
     args,
     maxSessions: Number(values["max-sessions"]),
     idleTimeoutMs: Number(values["idle-timeout"]) * 1000,
+    authToken: process.env.UOMCP_PROVIDER_TOKEN || undefined,
     log,
   });
   const server = http.createServer(bridge.app);
   server.listen(Number(values.port), values.host, () => {
-    log.info("bridge listening", { address: `${values.host}:${values.port}`, endpoint: "/mcp", command });
+    log.info("bridge listening", { address: `${values.host}:${values.port}`, endpoint: "/mcp", command, auth: process.env.UOMCP_PROVIDER_TOKEN ? "provider-token" : "none" });
   });
 
   const stop = () => {

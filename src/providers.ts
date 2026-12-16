@@ -3,6 +3,7 @@ import path from "node:path";
 import type { LoadedConfig, ProviderConfig } from "./config.js";
 import type { Endpoint } from "./connections.js";
 import type { SubMcpLifecycle } from "./lifecycle.js";
+import type { ProviderTokens } from "./provider-tokens.js";
 
 /**
  * The provider catalog plus runtime state. Which providers *exist* (image, URL, credentials) comes
@@ -44,6 +45,8 @@ export interface RegistryOptions {
   /** Drop any cached client session for a provider. */
   invalidate: (providerId: string) => Promise<void>;
   onError?: (msg: string, fields: Record<string, unknown>) => void;
+  /** Bearer tokens sent to k8s-pod sub-MCPs. */
+  providerTokens?: ProviderTokens;
 }
 
 interface PersistedState {
@@ -129,7 +132,8 @@ export class ProviderRegistry {
     try {
       const url = await this.opts.lifecycle.ensureAwake(providerId, p.k8s!, opts);
       this.lastError.delete(providerId);
-      return { url, headers: {} };
+      const token = this.opts.providerTokens?.token(providerId);
+      return { url, headers: token ? { Authorization: `Bearer ${token}` } : {} };
     } catch (err) {
       if ((err as Error).name !== "ProviderStartingError") this.lastError.set(providerId, (err as Error).message);
       throw err;

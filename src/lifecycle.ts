@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type * as k8s from "@kubernetes/client-node";
 import type { K8sSpec } from "./config.js";
 import { KubeApiError, type KubeApi } from "./kube.js";
@@ -19,6 +20,8 @@ export interface LifecycleOptions {
   /** Called after a provider is scaled to zero, so cached client sessions can be dropped. */
   onScaledDown?: (providerId: string) => void;
   onError?: (msg: string, fields: Record<string, unknown>) => void;
+  /** Per-provider token injected as UOMCP_PROVIDER_TOKEN (see provider-tokens.ts). */
+  providerToken?: (providerId: string) => string;
 }
 
 /** The sub-MCP pod did not become ready within the wake timeout. Safe to retry. */
@@ -56,6 +59,7 @@ export function buildManifests(
   spec: K8sSpec,
   namespace: string,
   replicas: number,
+  providerToken?: string,
 ): { deployment: k8s.V1Deployment; service: k8s.V1Service; secret?: k8s.V1Secret } {
   const name = resourceName(providerId);
   const secretName = `${name}-secret`;
@@ -66,14 +70,18 @@ export function buildManifests(
     "app.kubernetes.io/part-of": "unified-observability-mcp",
     "app.kubernetes.io/managed-by": MANAGED_BY,
   };
+  const secretData: Record<string, string> = { ...spec.secrets, ...(providerToken ? { UOMCP_PROVIDER_TOKEN: providerToken } : {}) };
   const secretKeys = Object.keys(spec.secrets);
+  const fromSecret = (k: string): k8s.V1EnvVar => ({ name: k, valueFrom: { secretKeyRef: { name: secretName, key: k } } });
 
   const env: k8s.V1EnvVar[] = [
+    // First, so other env values and args can reference it as $(UOMCP_PROVIDER_TOKEN).
+    ...(providerToken ? [fromSecret("UOMCP_PROVIDER_TOKEN")] : []),
     // Lets sub-MCPs that validate the Host header allow-list their own service name, e.g.
     // args: ["--allowed-hosts=$(UOMCP_SERVICE_HOST)"] (Kubernetes expands $(VAR) in args).
     { name: "UOMCP_SERVICE_HOST", value: serviceHost(providerId, namespace, spec.port) },
     ...Object.entries(spec.env).map(([k, v]) => ({ name: k, value: v })),
-    ...secretKeys.map((k) => ({ name: k, valueFrom: { secretKeyRef: { name: secretName, key: k } } })),
+    ...secretKeys.map(fromSecret),
   ];
 
   const readinessProbe: k8s.V1Probe = {
@@ -92,7 +100,11 @@ export function buildManifests(
       revisionHistoryLimit: 2,
       selector: { matchLabels: selector },
       template: {
-        metadata: { labels },
+        metadata: {
+          labels,
+          // Changing the token (e.g. a new key) rolls the pods so they pick it up.
+          ...(providerToken ? { annotations: { "uomcp.io/provider-token-hash": createHash("sha256").update(providerToken).digest("hex").slice(0, 16) } } : {}),
+        },
         spec: {
           automountServiceAccountToken: false,
           enableServiceLinks: false,
@@ -139,8 +151,8 @@ export function buildManifests(
     },
   };
 
-  const secret: k8s.V1Secret | undefined = secretKeys.length
-    ? { apiVersion: "v1", kind: "Secret", metadata: { name: secretName, namespace, labels }, type: "Opaque", stringData: { ...spec.secrets } }
+  const secret: k8s.V1Secret | undefined = Object.keys(secretData).length
+    ? { apiVersion: "v1", kind: "Secret", metadata: { name: secretName, namespace, labels }, type: "Opaque", stringData: secretData }
     : undefined;
 
   return { deployment, service, secret };
@@ -183,7 +195,7 @@ export class SubMcpLifecycle {
     const name = resourceName(providerId);
     const current = await this.kube.getDeployment(this.opts.namespace, name);
     const replicas = opts.replicas ?? current?.replicas ?? 0;
-    const { deployment, service, secret } = buildManifests(providerId, spec, this.opts.namespace, replicas);
+    const { deployment, service, secret } = buildManifests(providerId, spec, this.opts.namespace, replicas, this.opts.providerToken?.(providerId));
     if (secret) await this.kube.applySecret(this.opts.namespace, secret);
     else await this.kube.deleteSecret(this.opts.namespace, `${name}-secret`);
     await this.kube.applyService(this.opts.namespace, service);

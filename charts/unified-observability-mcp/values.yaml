@@ -93,8 +93,9 @@ ingress:
   hosts:
     - host: mcp.example.com
       paths:
-        - path: /
-          pathType: Prefix
+        # Only the MCP endpoint; /api (admin) and health checks stay cluster-internal.
+        - path: /mcp
+          pathType: Exact
   tls: []
 
 networkPolicy:
@@ -105,6 +106,16 @@ networkPolicy:
   #       matchLabels:
   #         kubernetes.io/metadata.name: ingress-nginx
   ingressFrom: []
+  # Where sub-MCP pods may connect. The default allows DNS, pods in the cluster (in-cluster backends
+  # such as Grafana or Prometheus), and the internet except link-local addresses, which blocks cloud
+  # metadata endpoints such as 169.254.169.254. Tighten by disabling allowInCluster/allowInternet and
+  # listing exact destinations in extraEgress (NetworkPolicy egress rules).
+  subMcpEgress:
+    enabled: true
+    allowInCluster: true
+    allowInternet: true
+    exceptCIDRs: [169.254.0.0/16]
+    extraEgress: []
 
 resources:
   requests:
