@@ -2,3 +2,5 @@ node_modules/
 dist/
 *.sqlite
 .env
+config.local.yaml
+data/

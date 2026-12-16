@@ -2,7 +2,16 @@
   "name": "unified-observability-mcp",
   "version": "0.1.0",
   "description": "Cloud-native Unified Observability MCP Orchestrator with dynamic K8s sub-MCP lifecycle and persistent incident memory",
-  "license": "Apache-2.0",
+  "license": "GPL-3.0-only",
+  "author": "Abhishek Kothari",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/datsabk/unified-observability-mcp.git"
+  },
+  "homepage": "https://github.com/datsabk/unified-observability-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/datsabk/unified-observability-mcp/issues"
+  },
   "type": "module",
   "scripts": {
     "build": "tsc",
