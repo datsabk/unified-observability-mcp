@@ -1,0 +1,57 @@
+namespace: observability-mcp
+idleTimeoutSeconds: 1800 # Scale K8s sub-MCP pods to 0 after 30 mins of inactivity
+memoryDir: /data/memory
+
+providers:
+  datadog:
+    name: Datadog
+    driver: remote-http
+    enabled: true
+    signals: ["logs", "metrics", "traces", "apm"]
+    remote:
+      url: "https://mcp.datadoghq.com"
+      headers:
+        Authorization: "Bearer ${DD_API_TOKEN}"
+
+  grafana:
+    name: Grafana (Mimir / Loki / Tempo)
+    driver: k8s-pod
+    enabled: true
+    signals: ["metrics", "logs", "traces", "dashboards"]
+    k8s:
+      image: "grafana/mcp-grafana:latest"
+      port: 8000
+      mcpPath: "/mcp"
+      args: ["--transport", "streamable-http", "--address", "0.0.0.0:8000"]
+      env:
+        GRAFANA_URL: "${GRAFANA_URL}"
+      secrets:
+        GRAFANA_SERVICE_ACCOUNT_TOKEN: "${GRAFANA_TOKEN}"
+
+  signoz:
+    name: SigNoz
+    driver: k8s-pod
+    enabled: false
+    signals: ["logs", "metrics", "traces"]
+    k8s:
+      image: "signoz/signoz-mcp-server:latest"
+      port: 8000
+      mcpPath: "/mcp"
+      env:
+        TRANSPORT_MODE: "http"
+        SIGNOZ_URL: "${SIGNOZ_URL}"
+      secrets:
+        SIGNOZ_API_KEY: "${SIGNOZ_API_KEY}"
+
+  prometheus:
+    name: Prometheus
+    driver: k8s-pod
+    enabled: false
+    signals: ["metrics"]
+    k8s:
+      image: "ghcr.io/prometheus/prometheus-mcp:latest"
+      port: 8080
+      mcpPath: "/mcp"
+      args: ["--transport", "http", "--port", "8080"]
+      env:
+        PROMETHEUS_URL: "${PROMETHEUS_URL}"

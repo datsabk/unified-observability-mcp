@@ -1,0 +1,107 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: observability-mcp
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: unified-mcp-orchestrator
+  namespace: observability-mcp
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: submcp-lifecycle-manager
+  namespace: observability-mcp
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "deployments/scale"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["services", "secrets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: unified-mcp-orchestrator-binding
+  namespace: observability-mcp
+subjects:
+  - kind: ServiceAccount
+    name: unified-mcp-orchestrator
+    namespace: observability-mcp
+roleRef:
+  kind: Role
+  name: submcp-lifecycle-manager
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mcp-incident-memory-pvc
+  namespace: observability-mcp
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: unified-observability-mcp
+  namespace: observability-mcp
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: unified-observability-mcp
+  template:
+    metadata:
+      labels:
+        app: unified-observability-mcp
+    spec:
+      serviceAccountName: unified-mcp-orchestrator
+      containers:
+        - name: orchestrator
+          image: ghcr.io/your-org/unified-observability-mcp:0.1.0
+          ports:
+            - containerPort: 3000
+          env:
+            - name: CONFIG_PATH
+              value: "/app/config.yaml"
+            - name: DD_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: orchestrator-provider-creds
+                  key: DD_API_TOKEN
+                  optional: true
+            - name: GRAFANA_URL
+              value: "http://grafana.monitoring.svc.cluster.local"
+            - name: GRAFANA_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: orchestrator-provider-creds
+                  key: GRAFANA_TOKEN
+                  optional: true
+          volumeMounts:
+            - name: memory-vol
+              mountPath: /data/memory
+      volumes:
+        - name: memory-vol
+          persistentVolumeClaim:
+            claimName: mcp-incident-memory-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: unified-observability-mcp
+  namespace: observability-mcp
+spec:
+  selector:
+    app: unified-observability-mcp
+  ports:
+    - port: 3000
+      targetPort: 3000
