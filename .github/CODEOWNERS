@@ -1,0 +1,3 @@
+# Every change needs a review from the code owner (enforced by the "main" branch ruleset).
+# The repository admin can bypass the review for their own pull requests.
+* @datsabk
