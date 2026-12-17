@@ -1,0 +1,141 @@
+name: Release
+
+# Publishes the orchestrator image and Helm chart to Docker Hub.
+# Runs when a version tag (vX.Y.Z) is pushed, or manually for an existing tag.
+# Needs repository secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN (a Docker Hub access token
+# with read/write/delete scope).
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to (re)publish, e.g. v0.2.0
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: docker.io/datsabk/unified-observability-mcp
+  CHART_REGISTRY: oci://registry-1.docker.io/datsabk
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  test:
+    name: Test before publishing
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm audit --omit=dev --audit-level=high
+
+  publish:
+    name: Publish image and chart
+    runs-on: ubuntu-latest
+    needs: test
+    permissions:
+      contents: write # GitHub release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - name: Check the tag matches package.json and Chart.yaml
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::tag must look like v1.2.3"; exit 1; }
+          v="${RELEASE_TAG#v}"
+          test "$(jq -r .version package.json)" = "$v" || { echo "::error::package.json version is not $v"; exit 1; }
+          grep -q "^version: $v$" charts/unified-observability-mcp/Chart.yaml || { echo "::error::Chart.yaml version is not $v"; exit 1; }
+          grep -q "^appVersion: \"$v\"$" charts/unified-observability-mcp/Chart.yaml || { echo "::error::Chart.yaml appVersion is not $v"; exit 1; }
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}},value=${{ env.RELEASE_TAG }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ env.RELEASE_TAG }}
+            type=raw,value=latest
+          labels: |
+            org.opencontainers.image.licenses=GPL-3.0-only
+
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: mode=max
+          sbom: true
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - name: Publish the Helm chart
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          printf '%s' "$DOCKERHUB_TOKEN" | helm registry login registry-1.docker.io -u "$DOCKERHUB_USERNAME" --password-stdin
+          helm package charts/unified-observability-mcp
+          helm push "unified-observability-mcp-${VERSION}.tgz" "$CHART_REGISTRY"
+
+      - name: Prepare the Docker Hub overview
+        # Docker Hub allows 25,000 bytes: publish the README up to the configuration reference.
+        run: |
+          {
+            awk '$0 == "## Configuration reference" { exit } { print }' README.md
+            echo
+            echo "Full documentation: https://github.com/datsabk/unified-observability-mcp#readme"
+          } > "$RUNNER_TEMP/dockerhub-overview.md"
+
+      - name: Docker Hub description
+        uses: peter-evans/dockerhub-description@1b9a80c056b620d92cedb9d9b5a223409c68ddfa # v5.0.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: datsabk/unified-observability-mcp
+          short-description: One MCP endpoint over many observability MCPs, with scale-to-zero sub-MCPs
+          readme-filepath: ${{ runner.temp }}/dockerhub-overview.md
+          enable-url-completion: true
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          chart="unified-observability-mcp-${VERSION}.tgz"
+          {
+            echo "Image: \`${IMAGE}:${VERSION}\` (digest \`${DIGEST}\`)"
+            echo
+            echo "Chart: \`helm install uomcp ${CHART_REGISTRY}/unified-observability-mcp --version ${VERSION}\`"
+          } > "$RUNNER_TEMP/notes.md"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$chart" --clobber
+          else
+            gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --notes-file "$RUNNER_TEMP/notes.md" "$chart"
+          fi

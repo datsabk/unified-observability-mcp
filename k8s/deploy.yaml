@@ -146,7 +146,7 @@ data:
           command:
           - node
           - dist/bridge.js
-          image: ${UOMCP_SELF_IMAGE:-ghcr.io/datsabk/unified-observability-mcp:0.2.0}
+          image: ${UOMCP_SELF_IMAGE:-docker.io/datsabk/unified-observability-mcp:0.2.0}
           mcpPath: /mcp
           port: 8000
           readOnlyRootFilesystem: true
@@ -238,7 +238,7 @@ data:
             HOME: /tmp
             SENTRY_HOST: ${SENTRY_HOST}
             npm_config_cache: /tmp/.npm
-          image: ${UOMCP_SELF_IMAGE:-ghcr.io/datsabk/unified-observability-mcp:0.2.0}
+          image: ${UOMCP_SELF_IMAGE:-docker.io/datsabk/unified-observability-mcp:0.2.0}
           mcpPath: /mcp
           port: 8000
           readinessPath: /healthz
@@ -429,7 +429,7 @@ spec:
         app.kubernetes.io/part-of: unified-observability-mcp
         app.kubernetes.io/component: orchestrator
       annotations:
-        checksum/config: 48a4aaf1a4859a67ca8c2cb6fc0988e304c4af4a4deca9ac4e37c201c799bca6
+        checksum/config: bcf5eb54edd63e30b1ff99e57b4dd43716d36bebd6c89725ee10e81559c85bfb
     spec:
       serviceAccountName: uomcp
       # Needed to manage sub-MCP pods; sub-MCP pods themselves get no token.
@@ -445,7 +445,7 @@ spec:
       terminationGracePeriodSeconds: 15
       containers:
         - name: orchestrator
-          image: ghcr.io/datsabk/unified-observability-mcp:0.2.0
+          image: docker.io/datsabk/unified-observability-mcp:0.2.0
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
@@ -465,7 +465,7 @@ spec:
                 fieldRef:
                   fieldPath: metadata.namespace
             - name: UOMCP_SELF_IMAGE
-              value: "ghcr.io/datsabk/unified-observability-mcp:0.2.0"
+              value: "docker.io/datsabk/unified-observability-mcp:0.2.0"
             - name: MCP_AUTH_TOKENS_FILE
               value: /etc/uomcp/auth/mcp-tokens
             - name: MCP_ADMIN_TOKENS_FILE
