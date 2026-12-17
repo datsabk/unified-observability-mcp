@@ -1,7 +1,7 @@
 # Default values for unified-observability-mcp.
 
 image:
-  repository: ghcr.io/datsabk/unified-observability-mcp
+  repository: docker.io/datsabk/unified-observability-mcp
   # Defaults to the chart appVersion.
   tag: ""
   pullPolicy: IfNotPresent

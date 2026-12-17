@@ -121,8 +121,15 @@ New vendors should need only a declarative entry in `config.yaml`, copied to
    `charts/unified-observability-mcp/Chart.yaml`.
 2. Update the default orchestrator image tag in `config.yaml` and `charts/unified-observability-mcp/files/catalog.yaml`,
    then re-run `scripts/render-manifests.sh`.
-3. Merge, build and push the image (`docker build -t <registry>/unified-observability-mcp:<version> .`),
-   then tag `v<version>`.
+3. Merge, then push the tag `v<version>`. The [release workflow](.github/workflows/release.yml) runs the tests,
+   then publishes:
+   - the multi-arch image to `docker.io/datsabk/unified-observability-mcp` (tags `<version>`, `<major>.<minor>`
+     and `latest`), with SBOM and provenance;
+   - the chart to `oci://registry-1.docker.io/datsabk/unified-observability-mcp`;
+   - the Docker Hub overview (README up to "Configuration reference") and a GitHub release.
+
+   It needs the repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`, a Docker Hub access token with
+   read/write/delete scope. To republish an existing tag, run the workflow manually with that tag.
 
 ## License of contributions
 

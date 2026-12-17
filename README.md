@@ -100,27 +100,21 @@ its client session is dropped; the next call wakes it again transparently.
 
 ## Quick start (Helm)
 
-Requirements: Kubernetes 1.27+, Helm 3.10+, Docker, and a default StorageClass. NetworkPolicy enforcement
-depends on your CNI. No prebuilt image is published yet, so you build it from this repository and push it to a
-registry your cluster can pull from. For kind, use `kind load docker-image` instead of pushing.
+Requirements: Kubernetes 1.27+, Helm 3.10+, and a default StorageClass. NetworkPolicy enforcement depends on
+your CNI. The image ([`datsabk/unified-observability-mcp`](https://hub.docker.com/r/datsabk/unified-observability-mcp),
+linux/amd64 and linux/arm64) and the chart are published on Docker Hub.
 
 ```bash
-# 1. Build and push the image (it also contains the stdio bridge and the demo server)
-git clone https://github.com/datsabk/unified-observability-mcp.git && cd unified-observability-mcp
-export IMAGE=registry.example.com/unified-observability-mcp
-docker build -t "$IMAGE:0.2.0" . && docker push "$IMAGE:0.2.0"
-
-# 2. Install, with the bundled demo provider enabled (it needs no credentials)
-helm install uomcp charts/unified-observability-mcp \
+# 1. Install, with the bundled demo provider enabled (it needs no credentials)
+helm install uomcp oci://registry-1.docker.io/datsabk/unified-observability-mcp --version 0.2.0 \
   --namespace observability-mcp --create-namespace \
-  --set image.repository="$IMAGE" \
   --set providers.demo.enabled=true
 
-# 3. Read the generated client token (it is kept across upgrades)
+# 2. Read the generated client token (it is kept across upgrades)
 export MCP_TOKEN=$(kubectl -n observability-mcp get secret uomcp-unified-observability-mcp-auth \
   -o jsonpath='{.data.mcp-tokens}' | base64 -d | head -n1)
 
-# 4. Reach the endpoint and connect Claude Code
+# 3. Reach the endpoint and connect Claude Code
 kubectl -n observability-mcp port-forward svc/uomcp-unified-observability-mcp 3000:3000
 claude mcp add --transport http unified-observability http://localhost:3000/mcp \
   --header "Authorization: Bearer $MCP_TOKEN"
@@ -129,6 +123,10 @@ claude mcp add --transport http unified-observability http://localhost:3000/mcp 
 Then ask Claude something like *"use the demo provider to fetch sample logs for the cart service"*. The first
 call starts the `submcp-demo` pod (watch it with `kubectl -n observability-mcp get deploy -w`). Thirty idle
 minutes later the pod scales back to zero.
+
+To install from a clone instead, use `charts/unified-observability-mcp` as the chart. To run your own build,
+`docker build -t <registry>/unified-observability-mcp:0.2.0 .`, push it, and add
+`--set image.repository=<registry>/unified-observability-mcp`. For kind, use `kind load docker-image` instead of pushing.
 
 `helm test uomcp -n observability-mcp` checks that the orchestrator is ready. `./scripts/e2e-smoke.sh` runs
 the full end-to-end check against the release. It needs the demo provider enabled; for a faster scale-to-zero
@@ -165,7 +163,8 @@ config:
 ```
 
 ```bash
-helm upgrade uomcp charts/unified-observability-mcp -n observability-mcp --reuse-values -f values.yaml
+helm upgrade uomcp oci://registry-1.docker.io/datsabk/unified-observability-mcp --version 0.2.0 \
+  -n observability-mcp --reuse-values -f values.yaml
 ```
 
 A provider whose `${VAR}` is missing is reported as `misconfigured`, with the variable name, in
@@ -468,7 +467,7 @@ Notes:
 | FR-105 stdio-to-HTTP bridge | ✅ `uomcp-bridge` in the same image |
 | FR-106 Control plane REST API | ✅ Admin-authenticated and persisted |
 | NFR RBAC, credentials, footprint, declarative extensibility | ✅ See [Security model](#security-model) and [Operations](#operations) |
-| Helm chart | ✅ Image and chart publishing (GHCR, ArtifactHub) not set up yet |
+| Helm chart and published image | ✅ Docker Hub (image and OCI chart); ArtifactHub listing not set up yet |
 | Phase 2: control UI, signal-to-vendor matrix UI, wastage CronJob, OTel remediation snippets, runbook browser | ❌ Not started |
 | Phase 3: remediation PRs, alert-triggered RCA, multi-cluster | ❌ Not started |
 
