@@ -1,0 +1,57 @@
+# Local test bed for the unified MCP: a sample service whose metrics, logs and traces flow into
+# Prometheus, Grafana and SigNoz. Start it with testbed/up.sh, which first creates the kind cluster
+# (whose "kind" Docker network lets sub-MCP pods reach these backends) and fetches SigNoz.
+name: uomcp-testbed
+
+include:
+  # SigNoz, rendered by SigNoz Foundry (AGPL-3.0). up.sh downloads it into .signoz/ (not committed);
+  # signoz-overrides.yaml pins the images, binds ports to localhost and joins the "kind" network.
+  - path:
+      - .signoz/compose.yaml
+      - signoz-overrides.yaml
+
+networks:
+  testbed: {}
+
+services:
+  sample-app:
+    build: ./sample-app
+    environment:
+      SERVICE_NAME: checkout-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      INCIDENT_EVERY_SECONDS: ${INCIDENT_EVERY_SECONDS:-600}
+      INCIDENT_DURATION_SECONDS: ${INCIDENT_DURATION_SECONDS:-180}
+    ports: ["127.0.0.1:8081:8080"]
+    networks: [testbed]
+    restart: unless-stopped
+
+  # Receives the app's OTLP logs and traces, scrapes its Prometheus metrics, and forwards all three
+  # to SigNoz.
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes: ["./otel-collector/config.yaml:/etc/otelcol/config.yaml:ro"]
+    networks: [testbed, signoz-network]
+    depends_on: [sample-app]
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=2d"]
+    volumes: ["./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["127.0.0.1:9090:9090"]
+    networks: [testbed, kind]
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:13.4.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-testbed-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    volumes: ["./grafana/provisioning:/etc/grafana/provisioning:ro"]
+    ports: ["127.0.0.1:3000:3000"]
+    networks: [testbed, kind]
+    depends_on: [prometheus]
+    restart: unless-stopped

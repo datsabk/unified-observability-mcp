@@ -427,6 +427,60 @@ Notes:
   ./scripts/e2e-smoke.sh
   ```
 
+### Test bed: Prometheus, Grafana and SigNoz on kind
+
+`testbed/` brings up a complete local environment for exercising on-demand provisioning of the
+open-source sub-MCPs against live data:
+
+```text
+ sample app (checkout-service) ──OTLP logs/traces──► OTel Collector ──► SigNoz (ClickHouse, Postgres)
+   │  /metrics ◄── scraped by Prometheus and the collector          ▲
+   ▼                                                                 │ SIGNOZ_URL + API key
+ Prometheus ◄── Grafana (Prometheus data source)                    │
+   ▲                ▲                                                │
+   │PROMETHEUS_URL  │GRAFANA_URL + service account token             │
+ kind cluster: orchestrator ──wakes on demand──► submcp-prometheus, submcp-grafana, submcp-signoz
+```
+
+The sample app generates its own traffic. Every 10 minutes it runs a 3-minute incident: the DB pool
+is exhausted, `/checkout` slows down and returns 503s, and matching error logs appear. That gives
+agents something to investigate.
+
+Requirements: Docker with Compose 2.24 or newer (plugin or `docker-compose`), kind, kubectl, Helm, jq,
+curl, and about 8 GB of memory for Docker, because SigNoz runs ClickHouse.
+
+```bash
+./testbed/up.sh                 # kind cluster, Compose stack, credentials, orchestrator (built from this checkout)
+./testbed/provisioning-test.sh  # cold start, a real read call per provider, scale to zero, warm wake
+./testbed/down.sh               # remove everything, including volumes
+```
+
+What `up.sh` does:
+
+- **Cluster and backends:** creates the kind cluster `uomcp-testbed`, then starts the Compose stack. It
+  attaches Prometheus, Grafana and SigNoz to kind's Docker network, so sub-MCP pods can reach them.
+- **SigNoz files:** downloads SigNoz's rendered Compose files (SigNoz Foundry `v0.5.0`, AGPL-3.0) into
+  `testbed/.signoz/`. They aren't committed here. `testbed/signoz-overrides.yaml` pins the images and
+  binds ports to localhost.
+- **Credentials:** creates a Grafana service account token and a SigNoz admin plus a viewer-role API key,
+  stored in `testbed/.state/`. It then installs the chart with the `grafana`, `prometheus`, `signoz`
+  and `demo` providers enabled and a 120-second idle timeout. Set `USE_PUBLISHED_IMAGE=1` to use the
+  Docker Hub release instead of a local build.
+- **UIs:** Grafana at http://localhost:3000 (`admin` / `testbed-admin`), Prometheus at :9090, SigNoz at
+  :8080 (`admin@testbed.local` / `Testbed-admin-1`), and the sample app at :8081. These are local-only
+  test credentials; override them with `GRAFANA_ADMIN_PASSWORD`, `SIGNOZ_ADMIN_EMAIL` and
+  `SIGNOZ_ADMIN_PASSWORD`.
+
+`provisioning-test.sh` checks, for each provider:
+
+- it starts asleep;
+- the first `discover_provider_tools` wakes its pod, with the cold start (including the image pull) timed;
+- a real read tool returns live data: `execute_query`, `list_datasources` or `signoz_list_services`;
+- a pod without the provider token can't use the Grafana sub-MCP;
+- all three scale to zero, and wake again warm.
+
+It ends with a timing table.
+
 | Command | What it does |
 |---------|--------------|
 | `npm test` | All tests. Socket-level tests skip themselves where listening on ports isn't allowed. |
@@ -434,6 +488,7 @@ Notes:
 | `npm run build` | Compiles to `dist/`. Entry points: `index.js` (orchestrator), `bridge.js`, `demo-server.js`. |
 | `./scripts/render-manifests.sh` | Regenerates `k8s/deploy.yaml` from the chart. |
 | `./scripts/e2e-smoke.sh` | End-to-end checks against an installed release. |
+| `./testbed/up.sh`, `provisioning-test.sh`, `down.sh` | Local test bed with live Prometheus, Grafana and SigNoz (see above). |
 
 ### Code map
 

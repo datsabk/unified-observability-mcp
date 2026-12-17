@@ -42,6 +42,8 @@ project, make a change and get it merged.
      --set image.repository=uomcp --set image.tag=dev --set image.pullPolicy=Never --set providers.demo.enabled=true
    ./scripts/e2e-smoke.sh
    ```
+   For provider, catalog or lifecycle changes, also run `./testbed/up.sh` and
+   `./testbed/provisioning-test.sh`, which test against live Prometheus, Grafana and SigNoz.
 
 ## Making a change
 
