@@ -1,0 +1,131 @@
+# Default values for unified-observability-mcp.
+
+image:
+  repository: ghcr.io/datsabk/unified-observability-mcp
+  # Defaults to the chart appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+# --- Authentication --------------------------------------------------------------------------------
+auth:
+  # Name of an existing Secret with keys "mcp-tokens" and (optionally) "admin-tokens". Each key holds
+  # one or more tokens (>= 32 chars), separated by newlines or commas.
+  existingSecret: ""
+  # Tokens to put in a chart-managed Secret. Leave empty to generate random tokens (kept across upgrades).
+  mcpTokens: []
+  adminTokens: []
+  generate: true
+
+# --- Provider credentials --------------------------------------------------------------------------
+# Environment variables referenced by the catalog as ${VAR} (e.g. GRAFANA_SERVICE_ACCOUNT_TOKEN).
+credentials:
+  # Recommended: an existing Secret whose keys are the variable names. Loaded with envFrom.
+  existingSecret: ""
+  # Alternatively let the chart create a Secret from these values (they end up in your values file!).
+  values: {}
+  # Start even if the credentials Secret does not exist yet (providers using it are then misconfigured).
+  optional: false
+
+# Non-secret environment variables referenced by the catalog (e.g. GRAFANA_URL, PROMETHEUS_URL).
+env: {}
+
+# --- Orchestrator configuration ---------------------------------------------------------------------
+# Merged over the bundled catalog (files/catalog.yaml, identical to config.yaml in the repository).
+# dataDir is always /data.
+config:
+  server:
+    allowedOrigins: []
+    maxSessions: 100
+  kubernetes:
+    idleTimeoutSeconds: 1800
+    wakeTimeoutSeconds: 25
+    warmOnEnable: false
+  # routing:
+  #   logs: [grafana, datadog]
+
+# Per-provider overrides merged over the catalog, e.g.:
+#   providers:
+#     grafana:
+#       enabled: true
+#     my-vendor:            # a new provider (see config.yaml for the schema)
+#       name: My Vendor
+#       driver: remote-http
+#       enabled: true
+#       signals: [logs]
+#       remote:
+#         url: https://mcp.example.com/mcp
+#         headers:
+#           Authorization: "Bearer ${MY_VENDOR_TOKEN}"
+providers: {}
+
+logLevel: info
+
+# --- Kubernetes resources -----------------------------------------------------------------------------
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+rbac:
+  # Namespace-scoped Role limited to the submcp-<id> objects of the configured k8s-pod providers.
+  create: true
+
+persistence:
+  enabled: true
+  existingClaim: ""
+  storageClass: ""
+  accessModes: [ReadWriteOnce]
+  size: 5Gi
+
+service:
+  type: ClusterIP
+  port: 3000
+
+ingress:
+  # Exposes /mcp outside the cluster. Use TLS, and add the ingress controller to networkPolicy.ingressFrom.
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: mcp.example.com
+      paths:
+        # Only the MCP endpoint; /api (admin) and health checks stay cluster-internal.
+        - path: /mcp
+          pathType: Exact
+  tls: []
+
+networkPolicy:
+  enabled: true
+  # Peers allowed to reach the orchestrator (port-forward and kubelet probes are always allowed).
+  # Example for ingress-nginx:
+  #   - namespaceSelector:
+  #       matchLabels:
+  #         kubernetes.io/metadata.name: ingress-nginx
+  ingressFrom: []
+  # Where sub-MCP pods may connect. The default allows DNS, pods in the cluster (in-cluster backends
+  # such as Grafana or Prometheus), and the internet except link-local addresses, which blocks cloud
+  # metadata endpoints such as 169.254.169.254. Tighten by disabling allowInCluster/allowInternet and
+  # listing exact destinations in extraEgress (NetworkPolicy egress rules).
+  subMcpEgress:
+    enabled: true
+    allowInCluster: true
+    allowInternet: true
+    exceptCIDRs: [169.254.0.0/16]
+    extraEgress: []
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 160Mi
+  limits:
+    memory: 256Mi
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

@@ -1,0 +1,69 @@
+{{- if .Values.networkPolicy.enabled }}
+# Orchestrator: deny ingress except from the peers listed in networkPolicy.ingressFrom and this
+# release's helm test pod. kubectl port-forward and kubelet probes are not affected.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "uomcp.fullname" . }}
+  labels:
+    {{- include "uomcp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "uomcp.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              app.kubernetes.io/component: helm-test
+        {{- with .Values.networkPolicy.ingressFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: http
+          protocol: TCP
+---
+# Sub-MCP pods: only the orchestrator may connect to them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "uomcp.fullname" . }}-sub-mcp
+  labels:
+    {{- include "uomcp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: unified-observability-mcp
+      app.kubernetes.io/component: sub-mcp
+  {{- $egress := .Values.networkPolicy.subMcpEgress }}
+  policyTypes: [Ingress{{ if $egress.enabled }}, Egress{{ end }}]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "uomcp.selectorLabels" . | nindent 14 }}
+  {{- if $egress.enabled }}
+  egress:
+    # DNS to any resolver (cluster DNS or node-local caches).
+    - ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+    {{- if $egress.allowInCluster }}
+    - to:
+        - namespaceSelector: {}
+    {{- end }}
+    {{- if $egress.allowInternet }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            {{- with $egress.exceptCIDRs }}
+            except: {{ toJson . }}
+            {{- end }}
+    {{- end }}
+    {{- with $egress.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+{{- end }}

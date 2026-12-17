@@ -1,0 +1,17 @@
+# Keep the build context small and free of local state and secrets.
+.git
+.github
+node_modules
+dist
+data
+coverage
+test
+charts
+k8s
+scripts
+*.md
+.env
+.env.*
+config.local.yaml
+*.sqlite
+*.sqlite-*

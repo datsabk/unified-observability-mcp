@@ -1,0 +1,28 @@
+Unified Observability MCP {{ .Chart.AppVersion }} is installed in namespace {{ .Release.Namespace }}.
+
+1. Get a client token{{ if not .Values.auth.existingSecret }} (generated on first install, kept across upgrades){{ end }}:
+
+   export MCP_TOKEN=$(kubectl -n {{ .Release.Namespace }} get secret {{ include "uomcp.authSecretName" . }} \
+     -o jsonpath='{.data.mcp-tokens}' | base64 -d | head -n1)
+
+2. Reach the endpoint:
+
+   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "uomcp.fullname" . }} 3000:{{ .Values.service.port }}
+
+3. Connect Claude Code:
+
+   claude mcp add --transport http unified-observability http://localhost:3000/mcp \
+     --header "Authorization: Bearer $MCP_TOKEN"
+
+{{- $ns := lookup "v1" "Namespace" "" .Release.Namespace }}
+{{- if $ns }}
+{{- $enforce := get ($ns.metadata.labels | default dict) "pod-security.kubernetes.io/enforce" | default "" }}
+{{- if not (has $enforce (list "baseline" "restricted")) }}
+
+WARNING: namespace {{ .Release.Namespace }} does not enforce Pod Security "baseline". Use a dedicated namespace and run:
+   kubectl label namespace {{ .Release.Namespace }} pod-security.kubernetes.io/enforce=baseline
+{{- end }}
+{{- end }}
+
+Admin token for the control API (/api/providers): key "admin-tokens" of the same Secret.
+Enabled providers: {{ $cfg := include "uomcp.config" . | fromYaml }}{{ $on := list }}{{ range $id, $p := $cfg.providers }}{{ if $p.enabled }}{{ $on = append $on $id }}{{ end }}{{ end }}{{ if $on }}{{ join ", " $on }}{{ else }}none yet - set providers.<id>.enabled=true and provide credentials{{ end }}.

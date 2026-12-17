@@ -1,0 +1,51 @@
+{{- if .Values.rbac.create }}
+{{- $names := include "uomcp.subMcpNames" . | fromJsonArray }}
+{{- $secrets := list }}
+{{- range $names }}{{ $secrets = append $secrets (printf "%s-secret" .) }}{{ end }}
+# Least privilege: only the submcp-<id> objects of the configured k8s-pod providers, in this namespace.
+# Note: patching those Deployments still means controlling their pod template, so install into a
+# dedicated namespace that enforces Pod Security "baseline" (see the chart NOTES and README).
+# Objects are written with server-side apply (PATCH, which needs "create" for new objects; the
+# object name is in the URL, so resourceNames still applies). Secrets are never read. Re-run "helm upgrade" after adding a k8s-pod provider so its names are allowed.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "uomcp.fullname" . }}
+  labels:
+    {{- include "uomcp.labels" . | nindent 4 }}
+rules:
+{{- if $names }}
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: {{ toJson $names }}
+    verbs: ["get", "create", "patch", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale"]
+    resourceNames: {{ toJson $names }}
+    verbs: ["get", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["services"]
+    resourceNames: {{ toJson $names }}
+    verbs: ["get", "create", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: {{ toJson $secrets }}
+    verbs: ["create", "patch", "delete"]
+{{- else }} []
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "uomcp.fullname" . }}
+  labels:
+    {{- include "uomcp.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "uomcp.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "uomcp.fullname" . }}
+{{- end }}

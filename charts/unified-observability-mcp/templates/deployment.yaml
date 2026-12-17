@@ -1,0 +1,154 @@
+{{- $creds := include "uomcp.credentialsSecretName" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "uomcp.fullname" . }}
+  labels:
+    {{- include "uomcp.labels" . | nindent 4 }}
+spec:
+  # Single writer: incident memory is SQLite on a ReadWriteOnce volume.
+  replicas: 1
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      {{- include "uomcp.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "uomcp.labels" . | nindent 8 }}
+        app.kubernetes.io/component: orchestrator
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include "uomcp.config" . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "uomcp.serviceAccountName" . }}
+      # Needed to manage sub-MCP pods; sub-MCP pods themselves get no token.
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 15
+      containers:
+        - name: orchestrator
+          image: {{ include "uomcp.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 3000
+              protocol: TCP
+          env:
+            - name: CONFIG_PATH
+              value: /etc/uomcp/config/config.yaml
+            - name: DATA_DIR
+              value: /data
+            - name: PORT
+              value: "3000"
+            - name: LOG_LEVEL
+              value: {{ .Values.logLevel | quote }}
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: UOMCP_SELF_IMAGE
+              value: {{ include "uomcp.image" . | quote }}
+            - name: MCP_AUTH_TOKENS_FILE
+              value: /etc/uomcp/auth/mcp-tokens
+            - name: MCP_ADMIN_TOKENS_FILE
+              value: /etc/uomcp/auth/admin-tokens
+            - name: UOMCP_PROVIDER_TOKEN_KEY_FILE
+              value: /etc/uomcp/auth/provider-token-key
+            {{- range $k, $v := .Values.env }}
+            - name: {{ $k }}
+              value: {{ $v | toString | quote }}
+            {{- end }}
+          {{- if $creds }}
+          envFrom:
+            - secretRef:
+                name: {{ $creds }}
+                optional: {{ .Values.credentials.optional }}
+          {{- end }}
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/uomcp/config
+              readOnly: true
+            - name: auth
+              mountPath: /etc/uomcp/auth
+              readOnly: true
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "uomcp.fullname" . }}-config
+        - name: auth
+          secret:
+            secretName: {{ include "uomcp.authSecretName" . }}
+            defaultMode: 0440
+            items:
+              - key: mcp-tokens
+                path: mcp-tokens
+              - key: admin-tokens
+                path: admin-tokens
+              - key: provider-token-key
+                path: provider-token-key
+            # admin-tokens and provider-token-key are optional (no admin API / a random key without them).
+            optional: true
+        - name: data
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ default (printf "%s-data" (include "uomcp.fullname" .)) .Values.persistence.existingClaim }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

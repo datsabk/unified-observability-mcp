@@ -1,102 +1,49 @@
-import fs from "node:fs";
-import express from "express";
-import yaml from "js-yaml";
-import { randomUUID } from "node:crypto";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { OrchestratorConfig } from "./types.js";
-import { UnifiedObservabilityOrchestrator } from "./orchestrator.js";
+#!/usr/bin/env node
+import http from "node:http";
+import { ConfigError, loadConfig } from "./config.js";
+import { createLogger, errorMessage, type Level } from "./log.js";
+import { buildOrchestrator, VERSION } from "./server.js";
 
-function loadConfig(configPath: string): OrchestratorConfig {
-  const raw = fs.readFileSync(configPath, "utf-8");
-  const interpolated = raw.replace(/\$\{([A-Z0-9_]+)\}/g, (_, key) => process.env[key] || "");
-  return yaml.load(interpolated) as OrchestratorConfig;
+const log = createLogger((process.env.LOG_LEVEL as Level | undefined) ?? "info");
+
+async function main(): Promise<void> {
+  const configPath = process.env.CONFIG_PATH ?? "./config.yaml";
+  const loaded = loadConfig(configPath);
+  const { host, port } = loaded.config.server;
+
+  const orchestrator = await buildOrchestrator({ loaded, log });
+  const server = http.createServer(orchestrator.app);
+  server.headersTimeout = 30_000;
+  server.keepAliveTimeout = 65_000;
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, () => resolve());
+  });
+  log.info("listening", { version: VERSION, address: `${host}:${port}`, endpoint: "/mcp", config: configPath, auth: loaded.config.auth.mode });
+  await orchestrator.start();
+
+  let stopping = false;
+  const stop = (signal: string) => {
+    if (stopping) return;
+    stopping = true;
+    log.info("shutting down", { signal });
+    const force = setTimeout(() => process.exit(1), 10_000);
+    force.unref();
+    server.close();
+    server.closeIdleConnections();
+    orchestrator
+      .shutdown()
+      .catch((err) => log.error("error during shutdown", { error: errorMessage(err) }))
+      .finally(() => process.exit(0));
+  };
+  process.on("SIGTERM", () => stop("SIGTERM"));
+  process.on("SIGINT", () => stop("SIGINT"));
 }
 
-async function main() {
-  const configPath = process.env.CONFIG_PATH || "./config.yaml";
-  const config = loadConfig(configPath);
-
-  const orchestrator = new UnifiedObservabilityOrchestrator(config);
-  await orchestrator.initialize();
-
-  const app = express();
-  app.use(express.json());
-
-  app.get("/healthz", (_req, res) => res.json({ status: "ok" }));
-
-  app.get("/api/providers", (_req, res) => {
-    res.json({ providers: orchestrator.getProvidersState() });
-  });
-
-  app.post("/api/providers/:id/enable", async (req, res) => {
-    try {
-      await orchestrator.enableProvider(req.params.id, req.body);
-      res.json({ status: "enabled", provider: req.params.id });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
-    }
-  });
-
-  app.post("/api/providers/:id/disable", async (req, res) => {
-    try {
-      await orchestrator.disableProvider(req.params.id);
-      res.json({ status: "disabled", provider: req.params.id });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
-    }
-  });
-
-  const transports = new Map<string, StreamableHTTPServerTransport>();
-
-  app.post("/mcp", async (req, res) => {
-    const sessionId = req.headers["mcp-session-id"] as string | undefined;
-    let transport: StreamableHTTPServerTransport;
-
-    if (sessionId && transports.has(sessionId)) {
-      transport = transports.get(sessionId)!;
-    } else {
-      transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: () => randomUUID(),
-        onsessioninitialized: (id) => {
-          transports.set(id, transport);
-        },
-      });
-      transport.onclose = () => {
-        if (transport.sessionId) transports.delete(transport.sessionId);
-      };
-      await orchestrator.mcpServer.connect(transport);
-    }
-
-    await transport.handleRequest(req, res, req.body);
-  });
-
-  app.get("/mcp", async (req, res) => {
-    const sessionId = req.headers["mcp-session-id"] as string | undefined;
-    const transport = sessionId ? transports.get(sessionId) : undefined;
-    if (!transport) {
-      res.status(400).send("Invalid or missing mcp-session-id");
-      return;
-    }
-    await transport.handleRequest(req, res);
-  });
-
-  app.delete("/mcp", async (req, res) => {
-    const sessionId = req.headers["mcp-session-id"] as string | undefined;
-    const transport = sessionId ? transports.get(sessionId) : undefined;
-    if (transport) {
-      await transport.close();
-      transports.delete(sessionId!);
-    }
-    res.status(200).end();
-  });
-
-  const port = Number(process.env.PORT || 3000);
-  app.listen(port, () => {
-    console.log(`Unified Observability MCP Orchestrator listening on :${port}/mcp`);
-  });
-}
+process.on("unhandledRejection", (err) => log.error("unhandled promise rejection", { error: errorMessage(err) }));
 
 main().catch((err) => {
-  console.error("Fatal error starting orchestrator:", err);
+  log.error(err instanceof ConfigError ? "invalid configuration" : "failed to start", { error: errorMessage(err) });
   process.exit(1);
 });
