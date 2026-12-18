@@ -119,19 +119,28 @@ data:
     maxToolOutputChars: 100000
     providers:
       datadog:
-        description: Logs, metrics, traces and APM in Datadog.
+        description: Logs, metrics, traces, monitors, incidents and dashboards in Datadog.
         driver: remote-http
         enabled: false
         name: Datadog
         remote:
           headers:
-            Authorization: Bearer ${DD_API_TOKEN}
-          url: https://mcp.datadoghq.com/mcp
+            Authorization: Bearer ${DD_ACCESS_TOKEN}
+          url: https://mcp.${DD_SITE:-datadoghq.com}/v1/mcp
         signals:
         - logs
         - metrics
         - traces
         - apm
+        tools:
+          deny:
+          - create_*
+          - edit_*
+          - delete_*
+          - update_*
+          - append_*
+          - replace_*
+          - recover_*
       demo:
         description: Echo and synthetic logs, for verifying an installation end to end.
         driver: k8s-pod
@@ -214,11 +223,13 @@ data:
         name: Sentry (SaaS)
         remote:
           headers:
-            Authorization: Sentry-Bearer ${SENTRY_ACCESS_TOKEN}
-          url: https://mcp.sentry.dev/mcp
+            Authorization: Sentry-Bearer ${SENTRY_AUTH_TOKEN}
+          url: https://mcp.sentry.dev/mcp?skills=inspect
         signals:
         - errors
         - traces
+        tools:
+          readOnly: true
       sentry-selfhosted:
         description: Issues, events and releases from a self-hosted Sentry.
         driver: k8s-pod
@@ -429,7 +440,7 @@ spec:
         app.kubernetes.io/part-of: unified-observability-mcp
         app.kubernetes.io/component: orchestrator
       annotations:
-        checksum/config: bcf5eb54edd63e30b1ff99e57b4dd43716d36bebd6c89725ee10e81559c85bfb
+        checksum/config: c1646958611f845ddc833c57581b0ba43e526a36a4e35e6791521e66eaee4a1e
     spec:
       serviceAccountName: uomcp
       # Needed to manage sub-MCP pods; sub-MCP pods themselves get no token.

@@ -10,3 +10,5 @@ config.local.yaml
 /rendered.yaml
 /kubeconform
 *.tgz
+testbed/.signoz/
+testbed/.state/

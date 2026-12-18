@@ -52,6 +52,16 @@ app.kubernetes.io/part-of: unified-observability-mcp
 {{- define "uomcp.config" -}}
 {{- $catalog := .Files.Get "files/catalog.yaml" | fromYaml }}
 {{- $providers := mergeOverwrite (deepCopy (get $catalog "providers")) (deepCopy (.Values.providers | default dict)) }}
+{{- /* remote.headers set in values replace the catalog's headers instead of merging with them, so a
+       provider can switch auth scheme (e.g. Datadog API and application keys instead of a Bearer token). */}}
+{{- range $id, $override := (.Values.providers | default dict) }}
+{{- if kindIs "map" $override }}
+{{- $headers := dig "remote" "headers" (dict) $override }}
+{{- if $headers }}
+{{- $_ := set (index $providers $id "remote") "headers" (deepCopy $headers) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- $cfg := mergeOverwrite (deepCopy $catalog) (deepCopy (.Values.config | default dict)) }}
 {{- $_ := set $cfg "providers" $providers }}
 {{- $_ := set $cfg "dataDir" "/data" }}

@@ -1,0 +1,23 @@
+# Overlay selected by up.sh when DD_API_KEY is set: the sample app's logs, metrics and traces also go to
+# Datadog, so the datadog provider has live data to query. Merged over config.yaml; the pipelines below
+# replace that file's exporter lists.
+connectors:
+  # Computes APM trace metrics, so checkout-service appears in Datadog APM.
+  datadog/connector: {}
+
+exporters:
+  datadog:
+    api:
+      key: ${env:DD_API_KEY}
+      site: ${env:DD_SITE}
+    # One stable host name instead of the container ID. No host metadata is sent: there's no Datadog Agent.
+    hostname: uomcp-testbed
+    host_metadata:
+      enabled: false
+
+service:
+  pipelines:
+    traces: { receivers: [otlp], processors: [batch], exporters: [otlp/signoz, datadog/connector, datadog] }
+    logs: { receivers: [otlp], processors: [batch], exporters: [otlp/signoz, datadog] }
+    metrics: { receivers: [otlp, prometheus], processors: [batch], exporters: [otlp/signoz, datadog] }
+    metrics/datadog-apm: { receivers: [datadog/connector], processors: [batch], exporters: [datadog] }
