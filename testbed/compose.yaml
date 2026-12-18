@@ -15,22 +15,28 @@ networks:
 
 services:
   sample-app:
+    image: uomcp-testbed/sample-app:dev   # built by up.sh with docker build
     build: ./sample-app
     environment:
       SERVICE_NAME: checkout-service
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
       INCIDENT_EVERY_SECONDS: ${INCIDENT_EVERY_SECONDS:-600}
       INCIDENT_DURATION_SECONDS: ${INCIDENT_DURATION_SECONDS:-180}
+      # Optional: report the app's 500s and 503s to Sentry (a DSN is a client-side key, not an auth token).
+      SENTRY_DSN: ${SENTRY_DSN:-}
     ports: ["127.0.0.1:8081:8080"]
     networks: [testbed]
     restart: unless-stopped
 
   # Receives the app's OTLP logs and traces, scrapes its Prometheus metrics, and forwards all three
-  # to SigNoz.
+  # to SigNoz, and to Datadog when up.sh selects the datadog.yaml overlay (DD_API_KEY set).
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.167.0
-    command: ["--config=/etc/otelcol/config.yaml"]
-    volumes: ["./otel-collector/config.yaml:/etc/otelcol/config.yaml:ro"]
+    command: ["--config=/etc/otelcol/config.yaml", "--config=/etc/otelcol/${OTEL_COLLECTOR_OVERLAY:-local.yaml}"]
+    environment:
+      DD_API_KEY: ${DD_API_KEY:-}
+      DD_SITE: ${DD_SITE:-datadoghq.com}
+    volumes: ["./otel-collector:/etc/otelcol:ro"]
     networks: [testbed, signoz-network]
     depends_on: [sample-app]
     restart: unless-stopped

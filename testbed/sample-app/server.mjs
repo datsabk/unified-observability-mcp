@@ -2,7 +2,8 @@
 // - serves GET /checkout, /cart, /products, /health and Prometheus metrics on /metrics;
 // - sends traces and logs as OTLP/HTTP JSON to $OTEL_EXPORTER_OTLP_ENDPOINT;
 // - generates its own traffic, and every INCIDENT_EVERY_SECONDS runs an incident for
-//   INCIDENT_DURATION_SECONDS: the DB pool is exhausted, /checkout slows down and returns 503s.
+//   INCIDENT_DURATION_SECONDS: the DB pool is exhausted, /checkout slows down and returns 503s;
+// - if SENTRY_DSN is set, reports its 500s and 503s to Sentry as error events (throttled, see below).
 // `node server.mjs --selftest` simulates traffic and prints the outputs without opening sockets.
 import http from "node:http";
 import { randomBytes } from "node:crypto";
@@ -16,6 +17,15 @@ const ROUTES = ["/checkout", "/cart", "/products"];
 const BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5];
 const POOL_SIZE = 20;
 const MAX_BUFFER = 1000;
+// Sentry: at most one event per error type every SENTRY_MIN_INTERVAL_SECONDS, and SENTRY_MAX_EVENTS per run,
+// so a long-running test bed stays well inside a free plan's error quota.
+const SENTRY_MIN_INTERVAL_MS = Number(process.env.SENTRY_MIN_INTERVAL_SECONDS ?? 60) * 1000;
+const SENTRY_MAX_EVENTS = Number(process.env.SENTRY_MAX_EVENTS ?? 200);
+const CLIENT = "uomcp-testbed-sample-app/1.0.0";
+const ERRORS = {
+  500: { type: "TypeError", value: "Cannot read properties of undefined (reading 'sku')" },
+  503: { type: "DbPoolExhaustedError", value: "db pool exhausted: timed out after 2000ms waiting for a connection (pool=primary size=20)" },
+};
 
 const started = Date.now();
 const requests = new Map(); // "route|status" -> count
@@ -82,6 +92,7 @@ function simulate(route) {
   const end = Date.now();
   const traceId = hex(16);
   const spanId = hex(8);
+  if (status >= 500) reportError(status, route, traceId, spanId, end);
   const durationMs = Math.round(seconds * 1000);
   const line = { time: new Date(end).toISOString(), level, service: SERVICE, route, status, duration_ms: durationMs, msg: message, trace_id: traceId };
   if (level !== "INFO" || Math.random() < 0.05) console.log(JSON.stringify(line));
@@ -160,6 +171,75 @@ function otlpPayloads() {
   };
 }
 
+/** Parse a Sentry DSN (https://<public key>@<host>[/<path>]/<project id>) into its envelope endpoint. */
+function parseDsn(dsn) {
+  if (!dsn) return null;
+  const u = new URL(dsn);
+  const parts = u.pathname.split("/").filter(Boolean);
+  const projectId = parts.pop();
+  if (!u.username || !projectId) throw new Error("SENTRY_DSN must look like https://<key>@<host>/<project id>");
+  const prefix = parts.length ? `/${parts.join("/")}` : "";
+  return { key: decodeURIComponent(u.username), url: `${u.protocol}//${u.host}${prefix}/api/${projectId}/envelope/` };
+}
+
+let sentry = parseDsn(process.env.SENTRY_DSN);
+let sentryQueue = [];
+let sentrySent = 0;
+const sentryLast = new Map(); // error type -> time of the last event
+
+function reportError(status, route, traceId, spanId, now) {
+  const err = ERRORS[status];
+  if (!sentry || !err || sentrySent >= SENTRY_MAX_EVENTS) return;
+  if (now - (sentryLast.get(err.type) ?? -Infinity) < SENTRY_MIN_INTERVAL_MS) return;
+  sentryLast.set(err.type, now);
+  sentrySent++;
+  sentryQueue.push({
+    event_id: hex(16),
+    timestamp: now / 1000,
+    platform: "node",
+    level: "error",
+    logger: SERVICE,
+    server_name: "sample-app",
+    release: `${SERVICE}@1.0.0`,
+    environment: "testbed",
+    transaction: `GET ${route}`,
+    tags: { service: SERVICE, "http.route": route, "http.status_code": String(status) },
+    exception: { values: [{ type: err.type, value: err.value, mechanism: { type: "generic", handled: true } }] },
+    // The same trace id as the OTLP span and log, so the error can be followed into SigNoz or Datadog.
+    contexts: { trace: { trace_id: traceId, span_id: spanId, op: "http.server" } },
+    fingerprint: [err.type],
+  });
+}
+
+/** A Sentry envelope carrying one event: envelope header, item header, payload, one JSON document per line. */
+function sentryEnvelope(event) {
+  return `${JSON.stringify({ event_id: event.event_id, sent_at: new Date().toISOString() })}\n${JSON.stringify({ type: "event" })}\n${JSON.stringify(event)}\n`;
+}
+
+let lastSentryWarning = 0;
+async function exportSentry() {
+  const batch = sentryQueue;
+  sentryQueue = [];
+  for (const event of batch) {
+    try {
+      const res = await fetch(sentry.url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-sentry-envelope",
+          "X-Sentry-Auth": `Sentry sentry_version=7, sentry_client=${CLIENT}, sentry_key=${sentry.key}`,
+        },
+        body: sentryEnvelope(event),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    } catch (err) {
+      if (Date.now() - lastSentryWarning > 60_000) {
+        lastSentryWarning = Date.now();
+        console.warn(JSON.stringify({ level: "WARN", msg: `Sentry export failed: ${err.message}` }));
+      }
+    }
+  }
+}
+
 let lastExportWarning = 0;
 async function exportOtlp() {
   if (!OTLP) return;
@@ -179,12 +259,15 @@ async function exportOtlp() {
 }
 
 if (process.argv.includes("--selftest")) {
+  sentry ??= parseDsn("https://publickey@o0.ingest.sentry.invalid/42"); // queued only, never sent
   for (let i = 0; i < 300; i++) simulate(ROUTES[i % ROUTES.length]);
   process.env.INCIDENT = "always";
   for (let i = 0; i < 50; i++) simulate("/checkout");
   const p = otlpPayloads();
   console.log(metrics());
   console.log(`selftest: ${p.logs.resourceLogs[0].scopeLogs[0].logRecords.length} log records, ${p.traces.resourceSpans[0].scopeSpans[0].spans.length} spans`);
+  const lines = sentryQueue.length ? sentryEnvelope(sentryQueue[0]).trimEnd().split("\n").map((l) => JSON.parse(l)) : [];
+  console.log(`selftest: ${sentryQueue.length} Sentry events queued (${sentryQueue.map((e) => e.exception.values[0].type).join(", ")}) for ${sentry.url}; envelope has ${lines.length} lines, item type ${lines[1]?.type}`);
   process.exit(0);
 }
 
@@ -202,7 +285,7 @@ const server = http.createServer((req, res) => {
   }
 });
 
-server.listen(PORT, () => console.log(JSON.stringify({ level: "INFO", msg: `${SERVICE} listening on :${PORT}`, otlp: OTLP ?? null })));
+server.listen(PORT, () => console.log(JSON.stringify({ level: "INFO", msg: `${SERVICE} listening on :${PORT}`, otlp: OTLP ?? null, sentry: sentry ? new URL(sentry.url).host : null })));
 setInterval(() => simulate(ROUTES[Math.floor(Math.random() * ROUTES.length)]), 200).unref();
-setInterval(() => void exportOtlp(), 2000).unref();
+setInterval(() => { void exportOtlp(); if (sentry) void exportSentry(); }, 2000).unref();
 process.on("SIGTERM", () => server.close(() => process.exit(0)));

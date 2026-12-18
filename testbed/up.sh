@@ -4,7 +4,13 @@
 #   2. Docker Compose: sample app -> OTel Collector -> SigNoz, plus Prometheus and Grafana;
 #   3. read-only credentials for Grafana (service account token) and SigNoz (service account API key);
 #   4. the orchestrator, built from this checkout, installed with Helm, with the grafana,
-#      prometheus, signoz and demo providers enabled.
+#      prometheus, signoz and demo providers enabled;
+#   5. optionally the hosted Datadog and Sentry MCPs, with the sample app's telemetry sent there too.
+#      Export their variables first, for example: set -a; . ~/datadog.env; . ~/sentry.env; set +a
+#        Datadog: DD_SITE (default datadoghq.com), and DD_ACCESS_TOKEN (personal or service access
+#                 token) or DD_API_KEY + DD_APP_KEY. DD_API_KEY also sends the app's telemetry to Datadog.
+#        Sentry:  SENTRY_AUTH_TOKEN (user auth token), SENTRY_DSN (the app's errors go to that project),
+#                 and SENTRY_ORG + SENTRY_PROJECT (used by provisioning-test.sh to find those errors).
 # Re-running it is safe. Needs: docker with Compose 2.24+ (plugin or docker-compose), kind, kubectl, helm, jq, curl.
 set -euo pipefail
 
@@ -21,6 +27,14 @@ SIGNOZ_ADMIN_PASSWORD="${SIGNOZ_ADMIN_PASSWORD:-Testbed-admin-1}"
 IDLE_TIMEOUT="${IDLE_TIMEOUT:-120}"       # short, so scale-to-zero can be observed
 STATE="$TB/.state"
 export GRAFANA_ADMIN_PASSWORD
+
+# Optional SaaS providers (see the header). Compose reads DD_*, SENTRY_DSN and OTEL_COLLECTOR_OVERLAY.
+export DD_SITE="${DD_SITE:-datadoghq.com}" DD_API_KEY="${DD_API_KEY:-}" SENTRY_DSN="${SENTRY_DSN:-}"
+DD_APP_KEY="${DD_APP_KEY:-${DD_APPLICATION_KEY:-}}"
+if [ -n "$DD_API_KEY" ]; then export OTEL_COLLECTOR_OVERLAY=datadog.yaml; else export OTEL_COLLECTOR_OVERLAY=local.yaml; fi
+if [ -n "${DD_ACCESS_TOKEN:-}" ]; then DATADOG_AUTH=token
+elif [ -n "$DD_API_KEY" ] && [ -n "$DD_APP_KEY" ]; then DATADOG_AUTH=keys
+else DATADOG_AUTH=""; fi
 
 log() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 die() { printf '\033[31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
@@ -64,7 +78,10 @@ for f in compose.yaml ingester/ingester.yaml ingester/opamp.yaml telemetrykeeper
 done
 
 log "Docker Compose: sample app, OTel Collector, Prometheus, Grafana, SigNoz"
-"${COMPOSE[@]}" -f "$TB/compose.yaml" up -d --build
+# Build the sample app with docker build, not Compose: Compose 2.40+ hands builds to buildx bake, which
+# needs buildx 0.17 or newer, while docker build works with any buildx or the classic builder.
+docker build -t uomcp-testbed/sample-app:dev "$TB/sample-app"
+"${COMPOSE[@]}" -f "$TB/compose.yaml" up -d
 wait_http "http://127.0.0.1:9090/-/ready"
 wait_http "http://127.0.0.1:3000/api/health"
 wait_http "http://127.0.0.1:8080/api/v1/health" 600
@@ -89,14 +106,60 @@ org_id=$(curl -fsS -G "$SZ/api/v2/sessions/context" --data-urlencode "email=$SIG
 access=$(curl -fsS -H 'Content-Type: application/json' -X POST "$SZ/api/v2/sessions/email_password" \
   -d "$(jq -nc --arg e "$SIGNOZ_ADMIN_EMAIL" --arg p "$SIGNOZ_ADMIN_PASSWORD" --arg o "$org_id" '{email:$e,password:$p,orgId:$o}')" | jq -r .data.accessToken)
 sz() { curl -fsS -H "Authorization: Bearer $access" -H 'Content-Type: application/json' "$@"; }
-sa=$(sz "$SZ/api/v1/service_accounts" | jq -r '.data[]? | select(.name=="uomcp") | .id' | head -n1)
-if [ -z "$sa" ]; then
-  sa=$(sz -X POST "$SZ/api/v1/service_accounts" -d '{"name":"uomcp"}' | jq -r .data.id)
-  role=$(sz "$SZ/api/v1/roles" | jq -r '.data[] | select(.name=="signoz-viewer") | .id')
-  sz -X POST "$SZ/api/v1/service_account_roles" -d "$(jq -nc --arg s "$sa" --arg r "$role" '{serviceAccountId:$s,roleId:$r}')" >/dev/null
-fi
-sz -X POST "$SZ/api/v1/service_accounts/$sa/keys" -d "{\"name\":\"uomcp-$(date +%s)\",\"expiresAt\":0}" | jq -r .data.key > "$STATE/signoz-api-key"
+# Like sz, with retries: right after a service account is created, SigNoz's authorization store can
+# answer 403 for a few seconds.
+sz_retry() {
+  local out code
+  for _ in $(seq 1 15); do
+    out=$(curl -sS -w $'\n%{http_code}' -H "Authorization: Bearer $access" -H 'Content-Type: application/json' "$@") || out=$'\n000'
+    code=${out##*$'\n'}
+    case $code in 2??) printf '%s' "${out%$'\n'*}"; return 0 ;; esac
+    sleep 2
+  done
+  echo "SigNoz request failed with HTTP $code: ${out%$'\n'*}" >&2
+  return 1
+}
+sa=$(sz "$SZ/api/v1/service_accounts" | jq -r '.data.serviceAccounts[]? | select(.name=="uomcp") | .id' | head -n1)
+[ -n "$sa" ] || sa=$(sz -X POST "$SZ/api/v1/service_accounts" -d '{"name":"uomcp"}' | jq -r .data.id)
+role=$(sz "$SZ/api/v1/roles" | jq -r '.data[] | select(.name=="signoz-viewer") | .id')
+[ -n "$sa" ] && [ -n "$role" ] || die "SigNoz service account or signoz-viewer role not found"
+# Assigning is idempotent, so do it on every run: a run interrupted after creating the account still
+# ends up with a viewer-role account.
+sz_retry -X POST "$SZ/api/v1/service_account_roles" -d "$(jq -nc --arg s "$sa" --arg r "$role" '{serviceAccountId:$s,roleId:$r}')" >/dev/null
+sz_retry -X POST "$SZ/api/v1/service_accounts/$sa/keys" -d "{\"name\":\"uomcp-$(date +%s)\",\"expiresAt\":0}" | jq -r .data.key > "$STATE/signoz-api-key"
+grep -qv '^null$' "$STATE/signoz-api-key" || die "SigNoz did not return an API key"
 chmod 600 "$STATE"/*
+
+log "Datadog and Sentry (optional)"
+saas_secret=()
+# Each secret goes to a mode-600 file and into the Secret with --from-file, never onto a command line.
+put_secret() {
+  (umask 077 && printf '%s' "${!1}" > "$STATE/$1" && chmod 600 "$STATE/$1")
+  saas_secret+=(--from-file="$1=$STATE/$1")
+}
+case "$DATADOG_AUTH" in
+  token) put_secret DD_ACCESS_TOKEN ;;
+  keys) put_secret DD_API_KEY; put_secret DD_APP_KEY ;;
+esac
+if [ -n "${SENTRY_AUTH_TOKEN:-}" ]; then put_secret SENTRY_AUTH_TOKEN; fi
+{
+  printf 'env:\n  DD_SITE: "%s"\nproviders:\n' "$DD_SITE"
+  printf '  datadog:\n    enabled: %s\n' "$([ -n "$DATADOG_AUTH" ] && echo true || echo false)"
+  if [ "$DATADOG_AUTH" = keys ]; then
+    # Datadog's API and application key headers replace the catalog's Bearer header (see the README).
+    # shellcheck disable=SC2016 # ${...} is expanded by the orchestrator, not by this shell
+    printf '    remote:\n      headers:\n        dd-api-key: "${DD_API_KEY}"\n        dd-application-key: "${DD_APP_KEY}"\n'
+  fi
+  printf '  sentry:\n    enabled: %s\n' "$([ -n "${SENTRY_AUTH_TOKEN:-}" ] && echo true || echo false)"
+} > "$STATE/values-saas.yaml"
+# Read by provisioning-test.sh: which providers to check, and where their data should be.
+{
+  printf 'DATADOG_ENABLED=%q DATADOG_INGEST=%q\n' "$([ -n "$DATADOG_AUTH" ] && echo 1 || echo 0)" "$([ -n "$DD_API_KEY" ] && echo 1 || echo 0)"
+  printf 'SENTRY_ENABLED=%q SENTRY_INGEST=%q SENTRY_ORG=%q SENTRY_PROJECT=%q\n' "$([ -n "${SENTRY_AUTH_TOKEN:-}" ] && echo 1 || echo 0)" \
+    "$([ -n "$SENTRY_DSN" ] && echo 1 || echo 0)" "${SENTRY_ORG:-}" "${SENTRY_PROJECT:-}"
+} > "$STATE/saas.env"
+echo "datadog: ${DATADOG_AUTH:-off} (telemetry export: $([ -n "$DD_API_KEY" ] && echo "on, site $DD_SITE" || echo off))"
+echo "sentry:  $([ -n "${SENTRY_AUTH_TOKEN:-}" ] && echo on || echo off) (error reporting: $([ -n "$SENTRY_DSN" ] && echo on || echo off))"
 
 log "Backend addresses on the kind network"
 ip_of() { docker inspect -f '{{with index .NetworkSettings.Networks "kind"}}{{.IPAddress}}{{end}}' "$1"; }
@@ -122,8 +185,9 @@ kubectl label namespace "$NS" pod-security.kubernetes.io/enforce=baseline --over
 kubectl -n "$NS" create secret generic uomcp-credentials \
   --from-file=GRAFANA_SERVICE_ACCOUNT_TOKEN="$STATE/grafana-token" \
   --from-file=SIGNOZ_API_KEY="$STATE/signoz-api-key" \
+  ${saas_secret[@]+"${saas_secret[@]}"} \
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-helm upgrade --install "$RELEASE" "$ROOT/charts/unified-observability-mcp" -n "$NS" \
+helm upgrade --install "$RELEASE" "$ROOT/charts/unified-observability-mcp" -n "$NS" -f "$STATE/values-saas.yaml" \
   --set image.repository="${IMAGE%:*}" --set image.tag="${IMAGE##*:}" --set image.pullPolicy="$pull_policy" \
   --set credentials.existingSecret=uomcp-credentials \
   --set env.GRAFANA_URL="http://$GRAFANA_IP:3000" \

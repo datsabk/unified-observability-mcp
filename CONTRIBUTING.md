@@ -43,7 +43,8 @@ project, make a change and get it merged.
    ./scripts/e2e-smoke.sh
    ```
    For provider, catalog or lifecycle changes, also run `./testbed/up.sh` and
-   `./testbed/provisioning-test.sh`, which test against live Prometheus, Grafana and SigNoz.
+   `./testbed/provisioning-test.sh`, which test against live Prometheus, Grafana and SigNoz (and Datadog and
+   Sentry if you export their credentials). See [Test bed](README.md#test-bed).
 
 ## Making a change
 
