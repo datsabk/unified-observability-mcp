@@ -47,10 +47,17 @@ config:
   # routing:
   #   logs: [grafana, datadog]
 
-# Per-provider overrides merged over the catalog, e.g.:
+# Per-provider overrides merged over the catalog. remote.headers is the exception: headers set here
+# replace the catalog's headers, so a provider can switch auth scheme. For example:
 #   providers:
 #     grafana:
 #       enabled: true
+#     datadog:              # Datadog API and application keys instead of the catalog's Bearer token
+#       enabled: true
+#       remote:
+#         headers:
+#           dd-api-key: "${DD_API_KEY}"
+#           dd-application-key: "${DD_APP_KEY}"
 #     my-vendor:            # a new provider (see config.yaml for the schema)
 #       name: My Vendor
 #       driver: remote-http

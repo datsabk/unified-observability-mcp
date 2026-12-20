@@ -1,0 +1,16 @@
+# Applied on top of the SigNoz Foundry compose file (see compose.yaml).
+networks:
+  kind:
+    external: true # created by `kind create cluster`; also used by prometheus and grafana
+
+services:
+  signoz-signoz-0:
+    image: signoz/signoz:${SIGNOZ_VERSION:-v0.156.0}
+    ports: !override ["127.0.0.1:8080:8080"]
+    networks:
+      kind: {}
+  ingester:
+    image: signoz/signoz-otel-collector:${SIGNOZ_OTELCOL_VERSION:-v0.144.20}
+    ports: !reset [] # the test bed's own collector forwards to it over the Docker network
+  signoz-telemetrystore-migrator:
+    image: signoz/signoz-otel-collector:${SIGNOZ_OTELCOL_VERSION:-v0.144.20}

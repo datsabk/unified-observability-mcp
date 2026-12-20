@@ -1,0 +1,6 @@
+# Default overlay: no extra exporters, so telemetry goes to SigNoz only. up.sh selects datadog.yaml
+# instead when DD_API_KEY is set.
+service:
+  telemetry:
+    logs:
+      level: info

@@ -164,19 +164,27 @@ providers:
     signals: [errors, traces]
     remote:
       # https://github.com/getsentry/sentry-mcp - "Sentry-Bearer" passes a Sentry user auth token.
-      url: https://mcp.sentry.dev/mcp
+      # ?skills=inspect limits the server to its read-only tools (issues, events, traces, releases).
+      url: https://mcp.sentry.dev/mcp?skills=inspect
       headers:
-        Authorization: "Sentry-Bearer ${SENTRY_ACCESS_TOKEN}"
+        Authorization: "Sentry-Bearer ${SENTRY_AUTH_TOKEN}"
+    tools:
+      readOnly: true                 # Sentry annotates its tools with readOnlyHint
 
   datadog:
     name: Datadog
-    description: Logs, metrics, traces and APM in Datadog.
+    description: Logs, metrics, traces, monitors, incidents and dashboards in Datadog.
     driver: remote-http
     enabled: false
     signals: [logs, metrics, traces, apm]
     remote:
-      # UNVERIFIED: confirm the endpoint path and auth headers for your Datadog site in Datadog's
-      # MCP server documentation before enabling.
-      url: https://mcp.datadoghq.com/mcp
+      # https://docs.datadoghq.com/bits_ai/mcp_server/setup/ - the endpoint is mcp.<site>/v1/mcp.
+      # Use a Personal or Service Access Token with the mcp_read scope plus the read scopes of the data
+      # agents should see. Datadog also accepts dd-api-key and dd-application-key headers instead, but
+      # recommends against it; see "Datadog with API and application keys" in the README.
+      url: "https://mcp.${DD_SITE:-datadoghq.com}/v1/mcp"
       headers:
-        Authorization: "Bearer ${DD_API_TOKEN}"
+        Authorization: "Bearer ${DD_ACCESS_TOKEN}"
+    tools:
+      # The core toolset includes notebook and monitor write tools; keep agents read-only.
+      deny: [create_*, edit_*, delete_*, update_*, append_*, replace_*, recover_*]
