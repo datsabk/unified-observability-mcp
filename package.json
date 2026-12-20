@@ -1,6 +1,6 @@
 {
   "name": "unified-observability-mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Cloud-native Unified Observability MCP Orchestrator with dynamic K8s sub-MCP lifecycle and persistent incident memory",
   "license": "GPL-3.0-only",
   "author": "Abhishek Kothari",

@@ -2,8 +2,8 @@ apiVersion: v2
 name: unified-observability-mcp
 description: One MCP endpoint over many observability backends, with on-demand scale-to-zero sub-MCP pods and persistent incident memory.
 type: application
-version: 0.2.0
-appVersion: "0.2.0"
+version: 0.3.0
+appVersion: "0.3.0"
 license: GPL-3.0-only
 home: https://github.com/datsabk/unified-observability-mcp
 sources:

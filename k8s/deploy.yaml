@@ -21,10 +21,10 @@ kind: NetworkPolicy
 metadata:
   name: uomcp
   labels:
-    helm.sh/chart: unified-observability-mcp-0.2.0
+    helm.sh/chart: unified-observability-mcp-0.3.0
     app.kubernetes.io/name: unified-observability-mcp
     app.kubernetes.io/instance: uomcp
-    app.kubernetes.io/version: "0.2.0"
+    app.kubernetes.io/version: "0.3.0"
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: unified-observability-mcp
 spec:
@@ -50,10 +50,10 @@ kind: NetworkPolicy
 metadata:
   name: uomcp-sub-mcp
   labels:
-    helm.sh/chart: unified-observability-mcp-0.2.0
+    helm.sh/chart: unified-observability-mcp-0.3.0
     app.kubernetes.io/name: unified-observability-mcp
     app.kubernetes.io/instance: uomcp
-    app.kubernetes.io/version: "0.2.0"
+    app.kubernetes.io/version: "0.3.0"
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: unified-observability-mcp
 spec:
@@ -86,10 +86,10 @@ kind: ServiceAccount
 metadata:
   name: uomcp
   labels:
-    helm.sh/chart: unified-observability-mcp-0.2.0
+    helm.sh/chart: unified-observability-mcp-0.3.0
     app.kubernetes.io/name: unified-observability-mcp
     app.kubernetes.io/instance: uomcp
-    app.kubernetes.io/version: "0.2.0"
+    app.kubernetes.io/version: "0.3.0"
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: unified-observability-mcp
 automountServiceAccountToken: false
@@ -100,10 +100,10 @@ kind: ConfigMap
 metadata:
   name: uomcp-config
   labels:
-    helm.sh/chart: unified-observability-mcp-0.2.0
+    helm.sh/chart: unified-observability-mcp-0.3.0
     app.kubernetes.io/name: unified-observability-mcp
     app.kubernetes.io/instance: uomcp
-    app.kubernetes.io/version: "0.2.0"
+    app.kubernetes.io/version: "0.3.0"
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: unified-observability-mcp
 data:
@@ -155,7 +155,7 @@ data:
           command:
           - node
           - dist/bridge.js
-          image: ${UOMCP_SELF_IMAGE:-docker.io/datsabk/unified-observability-mcp:0.2.0}
+          image: ${UOMCP_SELF_IMAGE:-docker.io/datsabk/unified-observability-mcp:0.3.0}
           mcpPath: /mcp
           port: 8000
           readOnlyRootFilesystem: true
@@ -249,7 +249,7 @@ data:
             HOME: /tmp
             SENTRY_HOST: ${SENTRY_HOST}
             npm_config_cache: /tmp/.npm
-          image: ${UOMCP_SELF_IMAGE:-docker.io/datsabk/unified-observability-mcp:0.2.0}
+          image: ${UOMCP_SELF_IMAGE:-docker.io/datsabk/unified-observability-mcp:0.3.0}
           mcpPath: /mcp
           port: 8000
           readinessPath: /healthz
@@ -312,10 +312,10 @@ kind: PersistentVolumeClaim
 metadata:
   name: uomcp-data
   labels:
-    helm.sh/chart: unified-observability-mcp-0.2.0
+    helm.sh/chart: unified-observability-mcp-0.3.0
     app.kubernetes.io/name: unified-observability-mcp
     app.kubernetes.io/instance: uomcp
-    app.kubernetes.io/version: "0.2.0"
+    app.kubernetes.io/version: "0.3.0"
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: unified-observability-mcp
   annotations:
@@ -339,10 +339,10 @@ kind: Role
 metadata:
   name: uomcp
   labels:
-    helm.sh/chart: unified-observability-mcp-0.2.0
+    helm.sh/chart: unified-observability-mcp-0.3.0
     app.kubernetes.io/name: unified-observability-mcp
     app.kubernetes.io/instance: uomcp
-    app.kubernetes.io/version: "0.2.0"
+    app.kubernetes.io/version: "0.3.0"
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: unified-observability-mcp
 rules:
@@ -369,10 +369,10 @@ kind: RoleBinding
 metadata:
   name: uomcp
   labels:
-    helm.sh/chart: unified-observability-mcp-0.2.0
+    helm.sh/chart: unified-observability-mcp-0.3.0
     app.kubernetes.io/name: unified-observability-mcp
     app.kubernetes.io/instance: uomcp
-    app.kubernetes.io/version: "0.2.0"
+    app.kubernetes.io/version: "0.3.0"
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: unified-observability-mcp
 subjects:
@@ -390,10 +390,10 @@ kind: Service
 metadata:
   name: uomcp
   labels:
-    helm.sh/chart: unified-observability-mcp-0.2.0
+    helm.sh/chart: unified-observability-mcp-0.3.0
     app.kubernetes.io/name: unified-observability-mcp
     app.kubernetes.io/instance: uomcp
-    app.kubernetes.io/version: "0.2.0"
+    app.kubernetes.io/version: "0.3.0"
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: unified-observability-mcp
 spec:
@@ -413,10 +413,10 @@ kind: Deployment
 metadata:
   name: uomcp
   labels:
-    helm.sh/chart: unified-observability-mcp-0.2.0
+    helm.sh/chart: unified-observability-mcp-0.3.0
     app.kubernetes.io/name: unified-observability-mcp
     app.kubernetes.io/instance: uomcp
-    app.kubernetes.io/version: "0.2.0"
+    app.kubernetes.io/version: "0.3.0"
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: unified-observability-mcp
 spec:
@@ -432,15 +432,15 @@ spec:
   template:
     metadata:
       labels:
-        helm.sh/chart: unified-observability-mcp-0.2.0
+        helm.sh/chart: unified-observability-mcp-0.3.0
         app.kubernetes.io/name: unified-observability-mcp
         app.kubernetes.io/instance: uomcp
-        app.kubernetes.io/version: "0.2.0"
+        app.kubernetes.io/version: "0.3.0"
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/part-of: unified-observability-mcp
         app.kubernetes.io/component: orchestrator
       annotations:
-        checksum/config: c1646958611f845ddc833c57581b0ba43e526a36a4e35e6791521e66eaee4a1e
+        checksum/config: e9d7996d1410732853228487d68c1590db66e17a9b0e1018834274444716f307
     spec:
       serviceAccountName: uomcp
       # Needed to manage sub-MCP pods; sub-MCP pods themselves get no token.
@@ -456,7 +456,7 @@ spec:
       terminationGracePeriodSeconds: 15
       containers:
         - name: orchestrator
-          image: docker.io/datsabk/unified-observability-mcp:0.2.0
+          image: docker.io/datsabk/unified-observability-mcp:0.3.0
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
@@ -476,7 +476,7 @@ spec:
                 fieldRef:
                   fieldPath: metadata.namespace
             - name: UOMCP_SELF_IMAGE
-              value: "docker.io/datsabk/unified-observability-mcp:0.2.0"
+              value: "docker.io/datsabk/unified-observability-mcp:0.3.0"
             - name: MCP_AUTH_TOKENS_FILE
               value: /etc/uomcp/auth/mcp-tokens
             - name: MCP_ADMIN_TOKENS_FILE
