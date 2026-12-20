@@ -119,7 +119,7 @@ providers:
       # @sentry/mcp-server only speaks stdio, so it runs behind the bundled stdio-to-HTTP bridge.
       # npx downloads the pinned package on each cold start (needs registry egress); for faster,
       # offline starts build an image FROM this one with the package pre-installed.
-      image: "${UOMCP_SELF_IMAGE:-docker.io/datsabk/unified-observability-mcp:0.2.0}"
+      image: "${UOMCP_SELF_IMAGE:-docker.io/datsabk/unified-observability-mcp:0.3.0}"
       command: [node, dist/bridge.js]
       args: [--port, "8000", --, npx, -y, "@sentry/mcp-server@4.7.0"]
       port: 8000
@@ -141,7 +141,7 @@ providers:
     enabled: false
     signals: [demo, logs]
     k8s:
-      image: "${UOMCP_SELF_IMAGE:-docker.io/datsabk/unified-observability-mcp:0.2.0}"
+      image: "${UOMCP_SELF_IMAGE:-docker.io/datsabk/unified-observability-mcp:0.3.0}"
       command: [node, dist/bridge.js]
       args: [--port, "8000", --, node, dist/demo-server.js]
       port: 8000

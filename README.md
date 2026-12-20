@@ -23,7 +23,7 @@ tool schemas, spreads credentials around, and keeps idle pods running. This orch
   - NetworkPolicies, and non-root, read-only containers.
   - Vendor output wrapped as untrusted data to blunt prompt injection.
 
-> **Status:** `v0.2.0`, Phase 1 (open-source core) of the PRD. The control UI and telemetry wastage detection
+> **Status:** `v0.3.0`, Phase 1 (open-source core) of the PRD. The control UI and telemetry wastage detection
 > (Phase 2) are not built yet. See [Roadmap](#roadmap-and-prd-coverage).
 
 ---
@@ -140,7 +140,7 @@ linux/amd64 and linux/arm64) and the chart are published on Docker Hub.
 
 ```bash
 # 1. Install, with the bundled demo provider enabled (it needs no credentials)
-helm install uomcp oci://registry-1.docker.io/datsabk/unified-observability-mcp --version 0.2.0 \
+helm install uomcp oci://registry-1.docker.io/datsabk/unified-observability-mcp --version 0.3.0 \
   --namespace observability-mcp --create-namespace \
   --set providers.demo.enabled=true
 
@@ -159,7 +159,7 @@ call starts the `submcp-demo` pod (watch it with `kubectl -n observability-mcp g
 minutes later the pod scales back to zero.
 
 To install from a clone instead, use `charts/unified-observability-mcp` as the chart. To run your own build,
-`docker build -t <registry>/unified-observability-mcp:0.2.0 .`, push it, and add
+`docker build -t <registry>/unified-observability-mcp:0.3.0 .`, push it, and add
 `--set image.repository=<registry>/unified-observability-mcp`. For kind, use `kind load docker-image` instead of pushing.
 
 `helm test uomcp -n observability-mcp` checks that the orchestrator is ready. `./scripts/e2e-smoke.sh` runs
@@ -197,7 +197,7 @@ config:
 ```
 
 ```bash
-helm upgrade uomcp oci://registry-1.docker.io/datsabk/unified-observability-mcp --version 0.2.0 \
+helm upgrade uomcp oci://registry-1.docker.io/datsabk/unified-observability-mcp --version 0.3.0 \
   -n observability-mcp --reuse-values -f values.yaml
 ```
 
